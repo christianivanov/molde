@@ -12,7 +12,14 @@ name = "molde"
 path = "src/main.rs"
 
 [dependencies]
+molde-core.workspace = true
+
+anyhow.workspace = true
 clap.workspace = true
+
+[dev-dependencies]
+molde-core.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

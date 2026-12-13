@@ -1,0 +1,50 @@
+# molde configuration. See SPEC.md §9 for every option.
+
+[target]
+# Path to the crate under analysis, relative to this file.
+path = "."
+# Functions to analyze, as module-path globs. `*` matches one segment, `**` any number.
+include = ["crate::**"]
+exclude = []
+
+[rebuild]
+# Number of independent rebuilds (1 to 100).
+n = 5
+# Agents, used in turn: "claude-code", "mock" or "api:<provider>:<model>" (provider: anthropic, openai).
+agents = ["claude-code"]
+# What the agent sees: L0 = signatures, types and tests; L1 = + doc comments; L2 = + README.
+blindness = "L0"
+max_turns = 30
+max_wall_secs = 900
+# Hard stop per rebuild, in US dollars.
+max_cost_usd = 2.0
+# Share of the tests held back from agents to detect overfitting (0 to <1).
+hidden_ratio = 0.2
+seed = 42
+# Rename identifiers so agents cannot recall the original: auto | on | off.
+obfuscate = "auto"
+
+[sandbox]
+# docker | bwrap (Linux only) | none (local development only, unsafe)
+backend = "docker"
+
+[diff]
+cases_per_fn = 2000
+max_collection_len = 64
+max_string_len = 64
+timeout_ms = 200
+
+# Per-function normalizers, for example:
+# [diff.normalize."crate::stats::mean"]
+# float_ulps = 4                # or float_epsilon = 1e-9, not both
+# unordered = true              # compare collections as multisets
+# err_variant_only = true       # compare Err values by variant only
+# compare_panic_messages = true # by default only the fact of a panic is compared
+
+[classify]
+# Rebuilds that must agree for a "surprise": "auto" (ceil(2n/3), at least 3) or a number.
+consensus_k = "auto"
+
+[propose]
+# Ask an agent to generalize each gap into a property test (kill-checked like the rest).
+generalize = true

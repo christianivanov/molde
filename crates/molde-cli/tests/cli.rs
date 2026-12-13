@@ -57,3 +57,43 @@ fn unimplemented_command_exits_with_usage_code() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("not implemented yet"));
 }
+
+fn molde_in(dir: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_molde"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("failed to run the molde binary")
+}
+
+#[test]
+fn init_writes_the_default_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = molde_in(dir.path(), &["init"]);
+    assert!(out.status.success(), "{out:?}");
+    let written = std::fs::read_to_string(dir.path().join("molde.toml")).unwrap();
+    assert_eq!(written, molde_core::Config::default_toml());
+    assert_eq!(
+        molde_core::Config::from_toml_str(&written).unwrap(),
+        molde_core::Config::default()
+    );
+}
+
+#[test]
+fn init_refuses_to_overwrite_without_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("molde.toml");
+    std::fs::write(&path, "# mine\n").unwrap();
+
+    let out = molde_in(dir.path(), &["init"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("already exists"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "# mine\n");
+
+    let out = molde_in(dir.path(), &["init", "--force"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        molde_core::Config::default_toml()
+    );
+}

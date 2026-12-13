@@ -6,9 +6,12 @@
 //! - `2`: usage or configuration error
 //! - `3`: calibration failed, results are untrusted
 
-use std::process::ExitCode;
+use std::path::Path;
+use std::process::{Command as Process, ExitCode};
 
+use anyhow::{Context, bail};
 use clap::{Parser, Subcommand, ValueEnum};
+use molde_core::config::{CONFIG_FILE_NAME, Config};
 
 /// Exit code for usage or configuration errors. Clap uses the same code for bad arguments.
 const EXIT_USAGE: u8 = 2;
@@ -24,7 +27,11 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Write molde.toml with defaults and check docker and the toolchain
-    Init,
+    Init {
+        /// Overwrite an existing molde.toml
+        #[arg(long)]
+        force: bool,
+    },
     /// Build the blank crate and the hidden test split
     Extract,
     /// Run the contamination probe
@@ -85,17 +92,69 @@ impl Command {
             Command::Propose { .. } => Some("T5.1"),
             Command::Run { .. } => Some("T5.3"),
             Command::Probe => Some("T6.1"),
-            Command::Init | Command::Cost => None,
+            Command::Init { .. } => Some("T0.2"),
+            Command::Cost => None,
         }
     }
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let task = cli
-        .command
-        .task()
-        .map_or_else(|| "not scheduled yet".to_owned(), |t| format!("task {t}"));
-    eprintln!("molde: this command is not implemented yet ({task}).");
-    ExitCode::from(EXIT_USAGE)
+    let result = match cli.command {
+        Command::Init { force } => init(force),
+        other => {
+            let task = other
+                .task()
+                .map_or_else(|| "not scheduled yet".to_owned(), |t| format!("task {t}"));
+            Err(anyhow::anyhow!(
+                "this command is not implemented yet ({task})"
+            ))
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("molde: {err:#}");
+            ExitCode::from(EXIT_USAGE)
+        }
+    }
+}
+
+/// `molde init`: write the default molde.toml in the current directory, then check the tools.
+fn init(force: bool) -> anyhow::Result<()> {
+    let path = Path::new(CONFIG_FILE_NAME);
+    if path.exists() && !force {
+        bail!("{CONFIG_FILE_NAME} already exists (use --force to overwrite it)");
+    }
+    std::fs::write(path, Config::default_toml())
+        .with_context(|| format!("cannot write {CONFIG_FILE_NAME}"))?;
+    println!("wrote {CONFIG_FILE_NAME}");
+
+    for (tool, args, hint) in [
+        ("cargo", &["--version"][..], "molde needs a Rust toolchain"),
+        (
+            "docker",
+            &["version", "--format", "{{.Server.Version}}"][..],
+            "the default sandbox needs a running Docker daemon; \
+             set [sandbox] backend in molde.toml to use another one",
+        ),
+    ] {
+        match tool_version(tool, args) {
+            Some(version) => println!("found {tool} {version}"),
+            None => eprintln!("warning: {tool} is not available: {hint}"),
+        }
+    }
+    Ok(())
+}
+
+/// The first line a tool prints for `args`, or `None` if it is missing or fails.
+fn tool_version(tool: &str, args: &[&str]) -> Option<String> {
+    let output = Process::new(tool).args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = stdout.lines().next()?.trim();
+    let version = line.strip_prefix(&format!("{tool} ")).unwrap_or(line);
+    Some(version.to_owned())
 }

@@ -114,11 +114,11 @@ rebuilds of real crates produce. If the result is mostly noise (Q1), the priorit
 hand-written proptest harness. Record the gaps found and triage them as interesting vs. noise.
 *Decide by:* before M2.
 
-### Q12. `molde init` and `molde cost` have no task — §10, §12
+### Q12. `molde cost` has no task — §10, §12
 
-Both commands are in the CLI spec but in no task of §12.
+`cost` is in the CLI spec but in no task of §12. (`init` had none either; it was done in T0.2.)
 
-*Proposal:* `init` goes with T0.2 (it writes the default config), `cost` with T2.3 (when real costs exist).
+*Proposal:* `cost` goes with T2.3, when real costs exist.
 
 ### Q13. Prior art to cite — §2
 
@@ -127,6 +127,26 @@ them, close to I4. It does not cover rebuilds as whole-implementation mutants (I
 detection (I2), but the README should cite it and state precisely what is new.
 
 ## Resolved
+
+### Choices made in T0.2 where the spec was silent — §9, §4.1
+
+Reasonable defaults, easy to change; listed so they can be reviewed.
+
+- **Agent syntax.** §9 writes `"api:anthropic:<model>"`, §5.3 writes `"api:other-model"`. Chosen: `api:<provider>:<model>`
+  with provider `anthropic` or `openai` (any OpenAI-compatible endpoint). Model names may contain `:`.
+- **`rebuild.n` is at most 100**, because rebuild ids are two digits (`r00`–`r99`, §4.1).
+- **`consensus_k` given as a number** must be between 2 and `rebuild.n`. With `"auto"` and fewer than 3 rebuilds, no
+  surprise can ever be declared (the minimum of 3 is not reachable).
+- **`hidden_ratio`** is in `[0, 1)`. Zero is allowed: overfit detection then relies on the literal heuristic only.
+- **Normalizers.** `float_ulps` and `float_epsilon` are mutually exclusive. The other options from §5.4.3 are named
+  `unordered`, `err_variant_only` and `compare_panic_messages` (default `false`, so panic messages are ignored).
+- **Function paths and globs** in `molde.toml` must start with `crate::`. `*` matches within one segment, `**` is a
+  whole segment. Matching semantics are defined in T1.1.
+- **Unknown keys are errors**, so a typo such as `max_turn` is not silently ignored.
+- **Run ids** are the UTC start time, `YYYY-MM-DDTHH-MM-SSZ` (§4.1). Two runs started in the same second would
+  collide; acceptable until runs can be started concurrently.
+- **`molde init`** writes `molde.toml` in the current directory, refuses to overwrite it without `--force`, and only
+  *warns* if cargo or a running Docker daemon is missing.
 
 ### License — §16
 
