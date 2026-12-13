@@ -7,6 +7,6 @@ Each ADR has four sections: **Status** (proposed, accepted, superseded), **Conte
 
 | ADR | Title | Status |
 |-----|-------|--------|
-| 001 | Counterexamples, not equivalence | planned (T0.3) |
-| 002 | proptest as the generation and shrinking engine | planned (T0.3) |
-| 003 | Sandbox model | planned (T0.3) |
+| [001](001-counterexamples-not-equivalence.md) | Search for counterexamples, do not prove equivalence | accepted |
+| [002](002-proptest-engine.md) | proptest as the input generation and shrinking engine | accepted |
+| [003](003-sandbox-model.md) | Sandbox model | accepted, Claude Code part to verify in T2.3 |

@@ -414,7 +414,7 @@ actual spend. Measuring that cost is hypothesis H5.
 
 | Milestone | Content | Status |
 |-----------|---------|--------|
-| M0 | Workspace, configuration, ADRs | in progress |
+| M0 | Workspace, configuration, [ADRs](docs/adr/) | done |
 | M1 | Extraction: blank crate, test split, obfuscation | |
 | M2 | Sandbox and agents (mock, Claude Code, API) | |
 | M3 | Differential harness and calibration | |

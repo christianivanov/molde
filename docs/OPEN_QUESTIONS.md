@@ -73,26 +73,9 @@ A stack overflow, an out-of-memory abort or `panic = "abort"` kills the whole pr
 killed. One bad rebuild would take down the run.
 
 *Proposal:* run each (function, rebuild) batch in a child process. A crash is a new observation (`Crash`), a deadline is
-`Timeout`, and the supervisor restarts the worker and continues. Extends the `Observation` enum.
+`Timeout`, and the supervisor restarts the worker and continues. Extends the `Observation` enum. [ADR-002](adr/002-proptest-engine.md)
+sketches how this interacts with shrinking.
 *Decide by:* T3.1.
-
-### Q8. The harness executes untrusted code outside the sandbox — §5.2, §5.4
-
-The sandbox protects the rebuild phase, but the harness then links and runs the rebuilds' code on the host.
-
-*Proposal:* run the harness with the same sandbox backend (no network, no secrets, read-only except its own dir).
-*Decide by:* T3.1 / ADR-003.
-
-### Q9. The agent needs network, but the sandbox has `--network none` — §5.2, §5.3
-
-`ClaudeCodeAgent` and `ApiAgent` must reach the LLM API. That is incompatible with `--network none` and with "no host
-env vars or secrets" (the agent needs credentials).
-
-*Proposal:* either (a) run the agent loop on the host and only execute `cargo build/test` inside the sandbox (tools as
-commands sent into the container), or (b) allow egress only to the API host through a proxy and inject a
-scoped, short-lived credential. (a) is simpler and keeps the sandbox fully offline for `ApiAgent`; `ClaudeCodeAgent`
-likely needs (b).
-*Decide by:* ADR-003 (T0.3).
 
 ### Q10. Private helpers referenced by unit tests — §5.1.3
 
@@ -126,7 +109,30 @@ Meta's "Mutation-Guided LLM-based Test Generation" (ACH, 2025) generates LLM mut
 them, close to I4. It does not cover rebuilds as whole-implementation mutants (I1) or consensus-based surprise
 detection (I2), but the README should cite it and state precisely what is new.
 
+### Q14. Exhaustive enumeration for small input domains — §5.4, §6
+
+When a function's whole input domain is no larger than the budget (`add(u8, u8)` has 65,536 inputs), enumerating it
+turns "no divergence" into a proof for that function, and its tightness needs no interval
+([ADR-001](adr/001-counterexamples-not-equivalence.md)).
+
+*Proposal:* in T3.1, compute the domain size for finite types (`bool`, `u8`, `i8`, small tuples and enums of them) and
+enumerate instead of sampling when it fits in `cases_per_fn`. Report such functions as "exhaustively checked".
+*Decide by:* T3.1.
+
 ## Resolved
+
+### Q8, Q9. Untrusted code in the harness; agents need network — §5.2, §5.3
+
+Resolved by [ADR-003](adr/003-sandbox-model.md). There are two kinds of sandbox: a rebuild sandbox, for agents, and an
+offline execution sandbox, which runs the harness and the hidden tests and never contains an agent. `ApiAgent` runs its
+loop on the host and executes tools in an offline container, so the credential never enters it. `ClaudeCodeAgent` runs
+inside the container, with egress only to the API host through an allowlisting proxy. Details still to verify in T2.3.
+
+### Toolchain mount — §5.2
+
+§5.2 says "read-only mount of the toolchain". That is impossible on macOS, where containers run in a Linux VM.
+[ADR-003](adr/003-sandbox-model.md) supersedes it: the toolchain comes from a `rust` image pinned to the host's Rust
+version, and the image digest is recorded in `run.json`.
 
 ### Choices made in T0.2 where the spec was silent — §9, §4.1
 
