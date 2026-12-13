@@ -152,20 +152,9 @@ yields a curve of tightness against iterations: the closed loop.
 
 ## 3. Method
 
-```mermaid
-flowchart LR
-    A[Target crate] --> E[Extract]
-    E -->|blank crate + visible tests| R1[Rebuild 1]
-    E --> R2[Rebuild 2]
-    E --> RN[Rebuild N]
-    E -.->|hidden tests| C
-    R1 & R2 & RN --> D[Differential harness]
-    A --> D
-    D -->|minimal divergences| C[Classify]
-    C -->|gaps| P[Propose + kill-check]
-    P --> REP[Report]
-    P -.->|apply, re-run| A
-```
+<p align="center">
+  <img src="assets/pipeline.svg" width="100%" alt="One molde run on the median() fixture. 01 target: the original crate. 02 extract: function bodies become todo!(), 80% of the tests stay visible and 20% are hidden. 03 rebuild: five agents rebuild the crate in a sandbox that never sees the original; four pass the visible tests. 04 diff, offline: on the shrunk input [0.0, 1.0] the original and two rebuilds return Some(0.5), two rebuilds return Some(0.0). 05 classify: the rebuilds split two against two, an ambiguity. 06 propose: a test asserting Some(0.5) passes on the original and kills the two divergent rebuilds, so it is accepted. 07 report: spec tightness with a 95% Wilson interval. The accepted test feeds back into the next run. The original and the hidden tests only ever reach the offline sandbox.">
+</p>
 
 1. **Extract.** Parse the crate and replace the bodies of the selected public functions with `todo!()`. Private helpers
    used only by them are deleted, so the agent has to reinvent the internal structure. Signatures, types and the visible

@@ -1,0 +1,272 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 590" width="1200" height="590" role="img" aria-labelledby="title desc">
+  <title id="title">molde pipeline</title>
+  <desc id="desc">One molde run. The target crate is blanked; N agents rebuild it inside a sandbox that never sees the original or the hidden tests. An offline sandbox runs the original and every rebuild on the same generated inputs; the rebuilds that diverge from the original on the minimal input [0.0, 1.0] split two against two, so the gap is classified as an ambiguity. A test is proposed and accepted because it passes on the original and kills two rebuilds. The report gives spec tightness with a 95% Wilson interval, and the accepted tests feed back into the next run.</desc>
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; }
+      .step { font-size: 10px; letter-spacing: 1.2px; fill: #8b949e; }
+      .h { font-size: 13px; font-weight: 600; fill: #e6edf3; }
+      .t { fill: #e6edf3; }
+      .m { fill: #8b949e; }
+      .card { fill: #161b22; stroke: #30363d; stroke-width: 1; }
+      .well { fill: #0d1117; stroke: #30363d; stroke-width: 1; }
+      .flow { fill: none; stroke: #f0883e; stroke-width: 1.6; stroke-dasharray: 5 5; animation: dash 1s linear infinite; }
+      .flow-slow { animation-duration: 2.4s; }
+      .bus { fill: none; stroke: #58a6ff; stroke-width: 1.4; stroke-dasharray: 2 4; animation: dash 1.6s linear infinite; }
+      .pulse { animation: pulse 2.4s ease-in-out infinite; }
+      @keyframes dash { to { stroke-dashoffset: -10; } }
+      @keyframes pulse { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: 0.35; } }
+      @media (prefers-reduced-motion: reduce) { .flow, .bus, .pulse { animation: none; } }
+    </style>
+    <linearGradient id="molten" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#f0883e"/>
+      <stop offset="1" stop-color="#ffa657"/>
+    </linearGradient>
+    <linearGradient id="band" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#f0883e" stop-opacity="0.15"/>
+      <stop offset="0.5" stop-color="#f0883e" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#f0883e" stop-opacity="0.15"/>
+    </linearGradient>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#f0883e"/>
+    </marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#58a6ff"/>
+    </marker>
+    <symbol id="ok" viewBox="0 0 12 12">
+      <circle cx="6" cy="6" r="5.5" fill="#3fb950" fill-opacity="0.18" stroke="#3fb950"/>
+      <path d="M3.4 6.2 L5.2 8 L8.7 4.3" fill="none" stroke="#3fb950" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="no" viewBox="0 0 12 12">
+      <circle cx="6" cy="6" r="5.5" fill="#f85149" fill-opacity="0.18" stroke="#f85149"/>
+      <path d="M4 4 L8 8 M8 4 L4 8" stroke="#f85149" stroke-width="1.4" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="lock" viewBox="0 0 10 12">
+      <rect x="1" y="5" width="8" height="6.5" rx="1.5" fill="#d29922"/>
+      <path d="M2.8 5 V3.6 a2.2 2.2 0 0 1 4.4 0 V5" fill="none" stroke="#d29922" stroke-width="1.3"/>
+    </symbol>
+  </defs>
+
+  <!-- canvas -->
+  <rect x="0.5" y="0.5" width="1199" height="589" rx="16" fill="#0d1117" stroke="#30363d"/>
+
+  <!-- header -->
+  <circle cx="40" cy="37" r="6" fill="url(#molten)"/>
+  <text x="54" y="43" class="sans" font-size="20" font-weight="700" fill="#e6edf3">molde</text>
+  <text x="122" y="43" class="sans" font-size="14" fill="#8b949e">one run, from tests to a measured spec</text>
+  <text x="1168" y="42" class="mono" font-size="11" fill="#8b949e" text-anchor="end">illustrative · median() fixture · N = 5</text>
+
+  <!-- closed loop over the top -->
+  <path class="flow flow-slow" d="M1088 118 V78 H102 V116" marker-end="url(#a)" stroke-opacity="0.75"/>
+  <rect x="405" y="67" width="380" height="22" rx="11" fill="#0d1117" stroke="#f0883e" stroke-opacity="0.6"/>
+  <text x="595" y="82" class="mono" font-size="10.5" fill="#ffa657" text-anchor="middle">closed loop · apply accepted tests → re-run → tightness ↑</text>
+
+  <!-- 01 target -->
+  <rect class="card" x="32" y="118" width="140" height="280" rx="10"/>
+  <text x="46" y="140" class="mono step">01 · TARGET</text>
+  <text x="46" y="161" class="sans h">original crate</text>
+  <text x="46" y="186" class="mono m" font-size="10">src/lib.rs</text>
+  <g opacity="0.75">
+    <rect x="46" y="195" width="22" height="5" rx="2.5" fill="#ff7b72"/><rect x="72" y="195" width="66" height="5" rx="2.5" fill="#79c0ff"/>
+    <rect x="56" y="207" width="54" height="5" rx="2.5" fill="#8b949e"/>
+    <rect x="56" y="219" width="30" height="5" rx="2.5" fill="#ff7b72"/><rect x="90" y="219" width="40" height="5" rx="2.5" fill="#d2a8ff"/>
+    <rect x="66" y="231" width="62" height="5" rx="2.5" fill="#8b949e"/>
+    <rect x="56" y="243" width="74" height="5" rx="2.5" fill="#79c0ff"/>
+    <rect x="46" y="255" width="12" height="5" rx="2.5" fill="#8b949e"/>
+  </g>
+  <text x="46" y="286" class="mono m" font-size="10">tests/</text>
+  <use href="#ok" x="46" y="295" width="11" height="11"/><rect x="62" y="298" width="80" height="5" rx="2.5" fill="#8b949e" opacity="0.5"/>
+  <use href="#ok" x="46" y="313" width="11" height="11"/><rect x="62" y="316" width="64" height="5" rx="2.5" fill="#8b949e" opacity="0.5"/>
+  <use href="#ok" x="46" y="331" width="11" height="11"/><rect x="62" y="334" width="88" height="5" rx="2.5" fill="#8b949e" opacity="0.5"/>
+  <use href="#ok" x="46" y="349" width="11" height="11"/><rect x="62" y="352" width="58" height="5" rx="2.5" fill="#8b949e" opacity="0.5"/>
+  <use href="#ok" x="46" y="367" width="11" height="11"/><rect x="62" y="370" width="72" height="5" rx="2.5" fill="#8b949e" opacity="0.5"/>
+
+  <path class="flow" d="M172 258 H198" marker-end="url(#a)"/>
+
+  <!-- 02 extract -->
+  <rect class="card" x="200" y="118" width="140" height="280" rx="10"/>
+  <text x="214" y="140" class="mono step">02 · EXTRACT</text>
+  <text x="214" y="161" class="sans h">blank crate</text>
+  <rect class="well" x="210" y="172" width="120" height="78" rx="6"/>
+  <text class="mono" font-size="10" x="218" y="189"><tspan fill="#ff7b72">pub fn</tspan><tspan fill="#d2a8ff"> median</tspan><tspan fill="#e6edf3">(</tspan></text>
+  <text class="mono" font-size="10" x="230" y="203" fill="#e6edf3">xs: &amp;[f64]</text>
+  <text class="mono" font-size="10" x="218" y="217" fill="#e6edf3">) -&gt; Option&lt;f64&gt; {</text>
+  <text class="mono" font-size="10.5" x="230" y="232" fill="#ffa657" font-weight="700">todo!()</text>
+  <text class="mono" font-size="10" x="218" y="245" fill="#e6edf3">}</text>
+  <text x="214" y="274" class="mono m" font-size="10">visible tests · 80%</text>
+  <use href="#ok" x="214" y="283" width="11" height="11"/><rect x="230" y="286" width="80" height="5" rx="2.5" fill="#8b949e" opacity="0.5"/>
+  <use href="#ok" x="214" y="301" width="11" height="11"/><rect x="230" y="304" width="64" height="5" rx="2.5" fill="#8b949e" opacity="0.5"/>
+  <use href="#ok" x="214" y="319" width="11" height="11"/><rect x="230" y="322" width="88" height="5" rx="2.5" fill="#8b949e" opacity="0.5"/>
+  <use href="#ok" x="214" y="337" width="11" height="11"/><rect x="230" y="340" width="58" height="5" rx="2.5" fill="#8b949e" opacity="0.5"/>
+  <text x="214" y="366" class="mono" font-size="10" fill="#d29922">hidden · 20%</text>
+  <use href="#lock" x="214" y="373" width="10" height="12"/><rect x="230" y="378" width="72" height="5" rx="2.5" fill="none" stroke="#d29922" stroke-dasharray="3 2" opacity="0.8"/>
+
+  <!-- 03 rebuild sandbox -->
+  <rect x="368" y="110" width="200" height="296" rx="12" fill="#161b22" stroke="#f0883e" stroke-opacity="0.7" stroke-dasharray="6 4"/>
+  <text x="382" y="132" class="mono step" style="fill:#ffa657">03 · REBUILD × N</text>
+  <path class="flow" d="M340 258 C360 258 362 166 378 166" marker-end="url(#a)"/>
+  <path class="flow" d="M340 258 C360 258 362 216 378 216" marker-end="url(#a)"/>
+  <path class="flow" d="M340 258 C360 258 362 266 378 266" marker-end="url(#a)"/>
+  <path class="flow" d="M340 258 C360 258 362 316 378 316" marker-end="url(#a)"/>
+  <path class="flow" d="M340 258 C360 258 362 366 378 366" marker-end="url(#a)" stroke-opacity="0.35"/>
+
+  <g>
+    <rect class="well" x="380" y="146" width="176" height="40" rx="7"/>
+    <text x="392" y="170" class="mono t" font-size="11">r00</text>
+    <rect x="424" y="156" width="70" height="4" rx="2" fill="#79c0ff" opacity="0.6"/><rect x="432" y="164" width="52" height="4" rx="2" fill="#8b949e" opacity="0.6"/><rect x="432" y="172" width="80" height="4" rx="2" fill="#d2a8ff" opacity="0.6"/>
+    <use href="#ok" x="534" y="160" width="12" height="12"/>
+  </g>
+  <g>
+    <rect class="well" x="380" y="196" width="176" height="40" rx="7"/>
+    <text x="392" y="220" class="mono t" font-size="11">r01</text>
+    <rect x="424" y="206" width="48" height="4" rx="2" fill="#79c0ff" opacity="0.6"/><rect x="432" y="214" width="84" height="4" rx="2" fill="#ff7b72" opacity="0.6"/><rect x="424" y="222" width="36" height="4" rx="2" fill="#8b949e" opacity="0.6"/>
+    <use href="#ok" x="534" y="210" width="12" height="12"/>
+  </g>
+  <g>
+    <rect class="well" x="380" y="246" width="176" height="40" rx="7"/>
+    <text x="392" y="270" class="mono t" font-size="11">r02</text>
+    <rect x="424" y="256" width="90" height="4" rx="2" fill="#d2a8ff" opacity="0.6"/><rect x="432" y="264" width="40" height="4" rx="2" fill="#8b949e" opacity="0.6"/><rect x="440" y="272" width="62" height="4" rx="2" fill="#79c0ff" opacity="0.6"/>
+    <use href="#ok" x="534" y="260" width="12" height="12"/>
+  </g>
+  <g>
+    <rect class="well" x="380" y="296" width="176" height="40" rx="7"/>
+    <text x="392" y="320" class="mono t" font-size="11">r03</text>
+    <rect x="424" y="306" width="60" height="4" rx="2" fill="#ff7b72" opacity="0.6"/><rect x="424" y="314" width="76" height="4" rx="2" fill="#79c0ff" opacity="0.6"/><rect x="432" y="322" width="44" height="4" rx="2" fill="#8b949e" opacity="0.6"/>
+    <use href="#ok" x="534" y="310" width="12" height="12"/>
+  </g>
+  <g opacity="0.45">
+    <rect class="well" x="380" y="346" width="176" height="40" rx="7"/>
+    <text x="392" y="370" class="mono t" font-size="11">r04</text>
+    <text x="424" y="370" class="mono m" font-size="9.5">failed its tests</text>
+    <use href="#no" x="534" y="360" width="12" height="12"/>
+  </g>
+
+  <!-- 04 diff, offline execution sandbox -->
+  <rect x="588" y="110" width="216" height="296" rx="12" fill="#161b22" stroke="#58a6ff" stroke-opacity="0.8" stroke-dasharray="6 4"/>
+  <text x="602" y="132" class="mono step" style="fill:#79c0ff">04 · DIFF · OFFLINE</text>
+  <text x="602" y="153" class="sans h">same inputs, every impl</text>
+
+  <path class="flow" d="M556 166 C574 166 578 232 596 232" marker-end="url(#a)"/>
+  <path class="flow" d="M556 216 C574 216 578 256 596 256" marker-end="url(#a)"/>
+  <path class="flow" d="M556 266 C574 266 578 280 596 280" marker-end="url(#a)"/>
+  <path class="flow" d="M556 316 C574 316 578 304 596 304" marker-end="url(#a)"/>
+
+  <rect class="well" x="600" y="166" width="192" height="24" rx="6"/>
+  <text x="610" y="182" class="mono t" font-size="10.5">x = [0.0, 1.0]</text>
+  <text x="784" y="182" class="mono m" font-size="9.5" text-anchor="end">shrunk</text>
+
+  <text x="604" y="212" class="mono" font-size="11" fill="#79c0ff">orig</text>
+  <text x="648" y="212" class="mono t" font-size="11">Some(0.5)</text>
+  <text x="784" y="212" class="mono m" font-size="9.5" text-anchor="end">reference</text>
+  <line x1="600" y1="220" x2="792" y2="220" stroke="#30363d"/>
+
+  <text x="604" y="236" class="mono t" font-size="11">r00</text>
+  <text x="648" y="236" class="mono t" font-size="11">Some(0.5)</text>
+  <use href="#ok" x="772" y="227" width="12" height="12"/>
+
+  <rect x="600" y="245" width="192" height="18" rx="4" fill="#f85149" fill-opacity="0.12"/>
+  <text x="604" y="258" class="mono t" font-size="11">r01</text>
+  <text x="648" y="258" class="mono" font-size="11" fill="#ff7b72">Some(0.0)</text>
+  <use href="#no" x="772" y="248" width="12" height="12"/>
+
+  <text x="604" y="282" class="mono t" font-size="11">r02</text>
+  <text x="648" y="282" class="mono t" font-size="11">Some(0.5)</text>
+  <use href="#ok" x="772" y="273" width="12" height="12"/>
+
+  <rect x="600" y="293" width="192" height="18" rx="4" fill="#f85149" fill-opacity="0.12"/>
+  <text x="604" y="306" class="mono t" font-size="11">r03</text>
+  <text x="648" y="306" class="mono" font-size="11" fill="#ff7b72">Some(0.0)</text>
+  <use href="#no" x="772" y="296" width="12" height="12"/>
+
+  <line x1="600" y1="326" x2="792" y2="326" stroke="#30363d"/>
+  <text x="604" y="346" class="mono m" font-size="10">proptest · 2,000 cases per pair</text>
+  <text x="604" y="362" class="mono m" font-size="10">every divergence shrunk</text>
+  <text x="604" y="378" class="mono m" font-size="10">to a minimal input</text>
+
+  <path class="flow" d="M804 258 H822" marker-end="url(#a)"/>
+
+  <!-- 05 classify -->
+  <rect class="card" x="824" y="118" width="160" height="280" rx="10"/>
+  <text x="838" y="140" class="mono step">05 · CLASSIFY</text>
+  <text x="838" y="161" class="sans h">what kind of gap?</text>
+
+  <rect class="well" x="834" y="174" width="140" height="44" rx="7"/>
+  <rect x="834" y="182" width="3" height="28" rx="1.5" fill="#d29922"/>
+  <text x="846" y="192" class="sans" font-size="12" font-weight="600" fill="#d29922">surprise</text>
+  <text x="846" y="208" class="sans m" font-size="10">consensus ≠ original</text>
+
+  <rect x="834" y="226" width="140" height="44" rx="7" fill="#a371f7" fill-opacity="0.14" stroke="#a371f7" class="pulse"/>
+  <rect x="834" y="234" width="3" height="28" rx="1.5" fill="#a371f7"/>
+  <text x="846" y="244" class="sans" font-size="12" font-weight="600" fill="#d2a8ff">ambiguity</text>
+  <text x="964" y="244" class="mono" font-size="9" fill="#d2a8ff" text-anchor="end">2 vs 2</text>
+  <text x="846" y="260" class="sans m" font-size="10">rebuilds disagree</text>
+
+  <rect class="well" x="834" y="278" width="140" height="44" rx="7"/>
+  <rect x="834" y="286" width="3" height="28" rx="1.5" fill="#8b949e"/>
+  <text x="846" y="296" class="sans" font-size="12" font-weight="600" fill="#c9d1d9">isolated</text>
+  <text x="846" y="312" class="sans m" font-size="10">one rebuild differs</text>
+
+  <rect class="well" x="834" y="330" width="140" height="44" rx="7"/>
+  <rect x="834" y="338" width="3" height="28" rx="1.5" fill="#f85149"/>
+  <text x="846" y="348" class="sans" font-size="12" font-weight="600" fill="#ff7b72">overfit</text>
+  <text x="846" y="364" class="sans m" font-size="10">fails hidden tests</text>
+
+  <path class="flow" d="M984 258 H1006" marker-end="url(#a)"/>
+
+  <!-- 06 propose -->
+  <rect class="card" x="1008" y="118" width="160" height="280" rx="10"/>
+  <text x="1022" y="140" class="mono step">06 · PROPOSE</text>
+  <text x="1022" y="161" class="sans h">kill-checked test</text>
+  <rect class="well" x="1016" y="172" width="144" height="98" rx="6"/>
+  <text x="1024" y="189" class="mono m" font-size="9.5">#[test]</text>
+  <text x="1024" y="203" class="mono" font-size="9.5"><tspan fill="#ff7b72">fn</tspan><tspan fill="#d2a8ff"> molde_gap</tspan><tspan fill="#e6edf3">() {</tspan></text>
+  <text x="1032" y="217" class="mono" font-size="9.5" fill="#79c0ff">assert_eq!(</text>
+  <text x="1040" y="231" class="mono t" font-size="9.5">median(&amp;[0.0, 1.0]),</text>
+  <text x="1040" y="245" class="mono t" font-size="9.5">Some(0.5));</text>
+  <text x="1024" y="259" class="mono t" font-size="9.5">}</text>
+
+  <text x="1020" y="292" class="mono t" font-size="10.5">orig</text>
+  <text x="1158" y="292" class="mono" font-size="10.5" fill="#3fb950" text-anchor="end">passes ✓</text>
+  <text x="1020" y="312" class="mono t" font-size="10.5">r01</text>
+  <text x="1158" y="312" class="mono" font-size="10.5" fill="#ff7b72" text-anchor="end">killed ✗</text>
+  <text x="1020" y="332" class="mono t" font-size="10.5">r03</text>
+  <text x="1158" y="332" class="mono" font-size="10.5" fill="#ff7b72" text-anchor="end">killed ✗</text>
+  <rect x="1018" y="350" width="140" height="26" rx="13" fill="#3fb950" fill-opacity="0.15" stroke="#3fb950"/>
+  <text x="1088" y="367" class="sans" font-size="12" font-weight="600" fill="#3fb950" text-anchor="middle">accepted</text>
+
+  <path class="flow" d="M1088 398 V444" marker-end="url(#a)"/>
+
+  <!-- bus: original + hidden tests reach only the offline sandbox -->
+  <path class="bus" d="M102 398 V422 H696 V408" marker-end="url(#ab)"/>
+  <path class="bus" d="M266 398 V422"/>
+  <rect x="352" y="412" width="250" height="20" rx="10" fill="#0d1117" stroke="#58a6ff" stroke-opacity="0.6"/>
+  <text x="477" y="426" class="mono" font-size="10" fill="#79c0ff" text-anchor="middle">original + hidden tests: offline only</text>
+
+  <!-- isolation legend -->
+  <rect class="card" x="32" y="446" width="704" height="120" rx="10"/>
+  <text x="48" y="468" class="mono step">ISOLATION · ADR-003</text>
+  <rect x="48" y="482" width="30" height="20" rx="5" fill="#161b22" stroke="#f0883e" stroke-dasharray="5 3"/>
+  <text x="90" y="491" class="sans t" font-size="12" font-weight="600">rebuild sandbox</text>
+  <text x="90" y="506" class="sans m" font-size="10.5">agents work here, independently · never sees the original</text>
+  <rect x="48" y="522" width="30" height="20" rx="5" fill="#161b22" stroke="#58a6ff" stroke-dasharray="5 3"/>
+  <text x="90" y="531" class="sans t" font-size="12" font-weight="600">execution sandbox</text>
+  <text x="90" y="546" class="sans m" font-size="10.5">no network, no agent · runs original, rebuilds, hidden tests</text>
+  <path class="flow" d="M452 492 H492" marker-end="url(#a)"/>
+  <text x="504" y="496" class="sans m" font-size="11">flow of one run</text>
+  <path class="bus" d="M452 532 H492" marker-end="url(#ab)"/>
+  <text x="504" y="536" class="sans m" font-size="11">original and hidden tests</text>
+
+  <!-- 07 report -->
+  <rect class="card" x="760" y="446" width="408" height="120" rx="10"/>
+  <text x="776" y="468" class="mono step">07 · REPORT</text>
+  <text x="776" y="491" class="sans" font-size="15" font-weight="600" fill="#e6edf3">spec tightness</text>
+  <text x="1152" y="491" class="mono" font-size="12" fill="#ffa657" text-anchor="end">τ̂ = k / n</text>
+  <rect x="776" y="508" width="376" height="6" rx="3" fill="#30363d"/>
+  <rect x="890" y="505" width="190" height="12" rx="6" fill="url(#band)"/>
+  <circle cx="996" cy="511" r="6" fill="#f0883e" stroke="#0d1117" stroke-width="2"/>
+  <text x="776" y="532" class="mono m" font-size="10">0</text>
+  <text x="1152" y="532" class="mono m" font-size="10" text-anchor="end">1</text>
+  <text x="964" y="532" class="mono" font-size="10" fill="#ffa657" text-anchor="middle">95% Wilson interval</text>
+  <text x="964" y="553" class="sans m" font-size="10.5" text-anchor="middle">always stated with N · input budget · blindness level</text>
+</svg>
