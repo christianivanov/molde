@@ -5,6 +5,10 @@
 [![CI](https://github.com/christianivanov/molde/actions/workflows/ci.yml/badge.svg)](https://github.com/christianivanov/molde/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
+<p align="center">
+  <img src="assets/pipeline.svg" width="100%" alt="One molde run on the median() fixture. 01 target: the original crate. 02 extract: function bodies become todo!(), 80% of the tests stay visible and 20% are hidden. 03 rebuild: five agents rebuild the crate in a sandbox that never sees the original; four pass the visible tests. 04 diff, offline: on the shrunk input [0.0, 1.0] the original and two rebuilds return Some(0.5), two rebuilds return Some(0.0). 05 classify: the rebuilds split two against two, an ambiguity. 06 propose: a test asserting Some(0.5) passes on the original and kills the two divergent rebuilds, so it is accepted. 07 report: spec tightness with a 95% Wilson interval. The accepted test feeds back into the next run. The original and the hidden tests only ever reach the offline sandbox.">
+</p>
+
 > **Status: pre-alpha, research prototype.** The design is complete ([SPEC.md](SPEC.md)). The implementation has just
 > started, and no command works yet. No results have been measured: the examples below come from the project's own test
 > fixtures, which have planted gaps, and they show what molde is designed to report.
@@ -152,9 +156,7 @@ yields a curve of tightness against iterations: the closed loop.
 
 ## 3. Method
 
-<p align="center">
-  <img src="assets/pipeline.svg" width="100%" alt="One molde run on the median() fixture. 01 target: the original crate. 02 extract: function bodies become todo!(), 80% of the tests stay visible and 20% are hidden. 03 rebuild: five agents rebuild the crate in a sandbox that never sees the original; four pass the visible tests. 04 diff, offline: on the shrunk input [0.0, 1.0] the original and two rebuilds return Some(0.5), two rebuilds return Some(0.0). 05 classify: the rebuilds split two against two, an ambiguity. 06 propose: a test asserting Some(0.5) passes on the original and kills the two divergent rebuilds, so it is accepted. 07 report: spec tightness with a 95% Wilson interval. The accepted test feeds back into the next run. The original and the hidden tests only ever reach the offline sandbox.">
-</p>
+The diagram at the top of this page shows one run end to end, on the `median()` fixture.
 
 1. **Extract.** Parse the crate and replace the bodies of the selected public functions with `todo!()`. Private helpers
    used only by them are deleted, so the agent has to reinvent the internal structure. Signatures, types and the visible
