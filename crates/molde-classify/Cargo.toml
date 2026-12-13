@@ -1,0 +1,11 @@
+[package]
+name = "molde-classify"
+description = "Clusters divergences into gaps and classifies them: surprise, ambiguity, isolated, overfit (SPEC.md §5.5)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

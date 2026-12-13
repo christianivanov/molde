@@ -1,0 +1,11 @@
+[package]
+name = "molde-agent"
+description = "The AgentBackend trait and its implementations: mock, Claude Code, API (SPEC.md §5.3)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

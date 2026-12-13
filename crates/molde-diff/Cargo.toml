@@ -1,0 +1,11 @@
+[package]
+name = "molde-diff"
+description = "Generates and runs the differential harness between the original and each rebuild (SPEC.md §5.4)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

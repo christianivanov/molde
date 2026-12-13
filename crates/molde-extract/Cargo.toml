@@ -1,0 +1,11 @@
+[package]
+name = "molde-extract"
+description = "Builds the blank crate: selects target functions, blanks bodies, splits tests, obfuscates (SPEC.md §5.1)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

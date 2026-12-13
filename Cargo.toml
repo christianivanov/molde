@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# Fixture crates are standalone targets for molde, not members of its workspace.
+exclude = ["fixtures"]
+
+[workspace.package]
+version = "0.1.0-dev"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/christianivanov/molde"
+publish = false
+
+[workspace.dependencies]
+clap = { version = "4.6", features = ["derive"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+# SPEC §15: no unwrap()/expect() outside tests and the CLI's top level.
+# Tests are exempted in clippy.toml.
+unwrap_used = "deny"
+expect_used = "deny"

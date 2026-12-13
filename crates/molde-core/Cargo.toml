@@ -1,0 +1,11 @@
+[package]
+name = "molde-core"
+description = "Core domain types for molde: configuration, the run model and errors (SPEC.md §4, §9)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
