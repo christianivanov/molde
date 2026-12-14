@@ -75,7 +75,7 @@ fn fixture(name: &str) -> PathBuf {
 fn sandboxes_run_unprivileged_offline_and_without_host_environment() {
     let dir = tempfile::tempdir().unwrap();
     write_crate(dir.path(), "", "pub fn f() -> u8 { 1 }\n");
-    let mut sandbox = Sandbox::create(&docker(), &spec(10 * MINUTE), dir.path()).unwrap();
+    let mut sandbox = Sandbox::docker(&docker(), &spec(10 * MINUTE), dir.path()).unwrap();
 
     assert_eq!(stdout(&mut sandbox, "id -u").trim(), "1000");
     let caps = stdout(&mut sandbox, "grep Cap /proc/self/status");
@@ -190,7 +190,7 @@ fn hidden_tests_and_the_original_source_never_enter_a_sandbox() {
     assert!(markers.len() > 3, "{markers:?}");
     markers.push("molde-sentinel-hidden-3f9a".into());
 
-    let mut sandbox = Sandbox::create(&docker(), &spec(10 * MINUTE), &blank).unwrap();
+    let mut sandbox = Sandbox::docker(&docker(), &spec(10 * MINUTE), &blank).unwrap();
     assert!(sh(&mut sandbox, "test -f /work/Cargo.toml").success());
     let mut grep = vec![
         "grep",
@@ -248,7 +248,7 @@ fn vendored_dependencies_build_offline_and_nothing_else_does() {
         vendor: Some(&volume),
         ..spec(10 * MINUTE)
     };
-    let mut sandbox = Sandbox::create(&docker, &spec, &krate).unwrap();
+    let mut sandbox = Sandbox::docker(&docker, &spec, &krate).unwrap();
 
     let test = sandbox.exec(&["cargo", "test"], None, 5 * MINUTE).unwrap();
     assert!(test.success(), "{}", test.stderr.text());
@@ -278,7 +278,7 @@ fn vendored_dependencies_build_offline_and_nothing_else_does() {
 fn runaway_commands_are_contained() {
     let dir = tempfile::tempdir().unwrap();
     write_crate(dir.path(), "", "");
-    let mut sandbox = Sandbox::create(&docker(), &spec(10 * MINUTE), dir.path()).unwrap();
+    let mut sandbox = Sandbox::docker(&docker(), &spec(10 * MINUTE), dir.path()).unwrap();
     sandbox.write_file("notes.txt", b"kept").unwrap();
     assert!(sh(&mut sandbox, "echo gone > /tmp/scratch").success());
     let baseline: u32 = stdout(&mut sandbox, "cat /sys/fs/cgroup/pids.current")
@@ -339,7 +339,7 @@ fn the_wall_clock_budget_stops_the_sandbox() {
     let dir = tempfile::tempdir().unwrap();
     write_crate(dir.path(), "", "");
     let mut sandbox =
-        Sandbox::create(&docker(), &spec(Duration::from_secs(4)), dir.path()).unwrap();
+        Sandbox::docker(&docker(), &spec(Duration::from_secs(4)), dir.path()).unwrap();
     sandbox
         .write_file("src/lib.rs", b"pub fn done() {}\n")
         .unwrap();
@@ -377,8 +377,8 @@ fn sandboxes_share_nothing_and_export_only_files() {
     fs::write(dir.path().join("target/debug/stale"), "").unwrap();
     fs::create_dir_all(dir.path().join(".git")).unwrap();
 
-    let mut a = Sandbox::create(&docker, &spec(10 * MINUTE), dir.path()).unwrap();
-    let mut b = Sandbox::create(&docker, &spec(10 * MINUTE), dir.path()).unwrap();
+    let mut a = Sandbox::docker(&docker, &spec(10 * MINUTE), dir.path()).unwrap();
+    let mut b = Sandbox::docker(&docker, &spec(10 * MINUTE), dir.path()).unwrap();
     assert_eq!(stdout(&mut a, "ls -A /work"), "Cargo.toml\nsrc\n");
 
     a.write_file("src/extra.rs", b"// a's\n").unwrap();
@@ -433,7 +433,7 @@ fn sandboxes_share_nothing_and_export_only_files() {
     assert!(!out.path().join("target").exists());
 
     // Dropping a sandbox removes its container.
-    let id = a.id().to_owned();
+    let id = a.id();
     drop(a);
     assert!(docker_inspect(&id).is_none());
 }

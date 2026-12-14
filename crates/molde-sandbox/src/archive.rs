@@ -86,6 +86,18 @@ pub(crate) fn pack_file(rel: &Path, bytes: &[u8], out: &mut dyn Write) -> io::Re
     builder.into_inner()?.flush()
 }
 
+/// Makes sure `dest` exists and is empty.
+pub(crate) fn prepare_dest(dest: &Path) -> Result<(), SandboxError> {
+    if dest.exists() {
+        if fs::read_dir(dest).map_err(io_err(dest))?.next().is_some() {
+            return Err(SandboxError::NotEmpty(dest.to_owned()));
+        }
+        Ok(())
+    } else {
+        fs::create_dir_all(dest).map_err(io_err(dest))
+    }
+}
+
 /// What an unpacked archive held.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Unpacked {

@@ -56,4 +56,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # These tests need a Docker daemon and pull the `rust` image, so `cargo test` skips them.
-      - run: cargo test -p molde-sandbox --locked -- --ignored
+      - run: cargo test -p molde-sandbox -p molde-cli --locked -- --ignored

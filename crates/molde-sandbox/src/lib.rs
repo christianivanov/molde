@@ -11,15 +11,21 @@
 //!   capabilities, a read-only root filesystem, CPU, memory and process limits, a timeout per
 //!   command and a wall-clock budget for the whole sandbox.
 //!
+//! The `none` backend, [`Sandbox::local`], runs commands on the host in a temporary copy, with
+//! a reduced environment and the same timeouts, but no isolation. It is for developing molde
+//! and for the mock agent.
+//!
 //! Nothing from the host is mounted: files go in and out as tar streams through `docker cp`, so
 //! a sandbox sees exactly what molde copies into it (the blank crate, never the original source
 //! or the hidden tests) and works with any Docker host, including the VMs that Docker Desktop
 //! and colima run on macOS. What comes out was written by an agent and is unpacked defensively.
 
 mod archive;
+mod container;
 mod docker;
 mod error;
 mod image;
+mod local;
 mod sandbox;
 mod vendor;
 

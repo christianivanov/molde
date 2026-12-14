@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 tar.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 

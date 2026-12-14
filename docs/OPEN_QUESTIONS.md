@@ -353,12 +353,48 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   detached process and a memory hog are contained; that the wall-clock budget stops the sandbox; that two
   sandboxes share neither files nor build output; and that links are not followed out on export.
 - **Not in T2.1.** The rebuild sandbox for `ClaudeCodeAgent`, with an egress proxy, is part of T2.3. The `bwrap`
-  and `none` backends are not built yet; `none` is needed only where Docker is not, and `MockAgent` (T2.2) can run
-  with it.
+  backend is not built yet; `none` arrived in T2.2.
 - **Checked on real crates.** Each of the 26 blank crates of T1.3 had its dependencies vendored and its tests
   compiled (`cargo test --no-run`) in a sandbox. The same 20 crates as on the host build, with up to 9 vendored
   packages each. The other 6 fail in the sandbox exactly as on the host: their published packages lack
   dev-dependencies their tests use, or need the `std` feature.
+
+### Choices made in T2.2 where the spec was silent — §5.3, §10, §11
+
+- **`molde extract` is wired here.** `molde rebuild` needs a run to work on, and no task wired the extraction into
+  the CLI. `molde extract` creates the run directory with `run.json`, `blank/`, `hidden_tests/` and `extract.json`
+  (targets with their skip reasons, what blanking changed, the test split and the rename map, with a schema
+  version). `obfuscate = "auto"` still counts as off: the probe that decides it is T6.1.
+- **`molde rebuild`** works on the latest run, or the one `--run` names, with the configuration in its `run.json`,
+  so extraction and rebuilds always agree. It refuses a run that already has rebuilds: they are cached artifacts,
+  and a new attempt is a new run. Rebuild `rNN` uses agent `NN mod len(agents)` and gets its own seed
+  (`seed + NN`). Rebuilds run one after another; running them in parallel is a later optimization.
+- **Where results go.** Each rebuild's source is exported into `rebuilds/rNN/`, the crate root the harness will
+  depend on (§5.4), with `molde-rebuild.json` next to `Cargo.toml`: status, agent, turns, tokens, cost, wall time
+  and a short summary. `run.json` gains the rebuild records as they finish, and a `sandbox` record (backend, image
+  tag, base image and its digest). The Docker backend vendors the blank crate's dependencies into `vendor/` in the
+  run directory.
+- **molde verifies every rebuild itself**, whatever the agent reports: `cargo test --no-run` decides
+  `did_not_compile`, then `cargo test` decides `passed_visible` or `failed_visible`; running out of time is
+  `timeout`. Agents report `budget_exhausted` themselves. Whether an agent changed the visible tests is not checked
+  yet: the instructions forbid it, and comparing the rebuild's tests with the blank crate's is left for T2.3, where
+  a real agent could do it.
+- **The `none` backend** is `Sandbox::local`: a temporary copy on the host, an environment cut down to what finds
+  the toolchain, offline Cargo, and the same timeouts, with the command's process group killed when it ends. It
+  isolates nothing. With it, `molde rebuild` refuses any agent but the mock unless `--allow-unsandboxed` is given,
+  and it always prints a warning (ADR-003).
+- **Pre-written rebuilds** live in `<target>/rebuilds/<name>/`, which extraction never copies (it copies `src/` and
+  `tests/` only). Rebuild `rNN` replays the `NN`-th in name order; asking for more rebuilds than exist is an error,
+  not a repetition. A pre-written rebuild holds the files an agent would rewrite, without tests: the mock appends
+  the tests of the workspace's file, so the same rebuild fits every blindness level and every split. It cannot fit
+  an obfuscated crate, so `molde rebuild` refuses the mock when the run is obfuscated.
+- **The fixtures' rebuilds** (5 each) pass each fixture's whole test suite, which the end-to-end tests check with
+  every test visible. On inputs inside the planted gaps they differ as §11 asks: `slug` keeps the separator rule in
+  2 rebuilds, and drops, transliterates or keeps non-ASCII letters in the others; `stats` averages the two middles
+  in 3 and takes the lower or the upper one in the others (one of the averaging rebuilds also panics on NaN); `dur`
+  returns an error on overflow in 3, saturates in 1 and panics in 1; `range` swaps, panics, returns `lo` twice, or
+  agrees with the original for `lo > hi`; every `tight` rebuild agrees with the original; every `buggy` rebuild
+  applies the 400-year rule that the original misses; one `overfit` rebuild hardcodes the test inputs.
 
 ### License — §16
 

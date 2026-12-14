@@ -187,11 +187,47 @@ impl Done {
 /// Runs `command`, feeding stdin from `feed` and handing stdout to `read`, both on their own
 /// threads. The command is killed at `limit`. Stderr keeps its last 16 KiB.
 pub(crate) fn run<T: Send>(
-    mut command: Command,
+    command: Command,
     feed: Option<&Feed<'_>>,
     read: impl FnOnce(ChildStdout) -> T + Send,
     limit: Duration,
 ) -> Result<(Done, T), SandboxError> {
+    run_inner(command, feed, read, limit, false)
+}
+
+/// Like [`run`], with the command in a process group of its own that is killed, with everything
+/// left in it, when the command ends or times out. A process that starts its own session escapes.
+#[cfg(unix)]
+pub(crate) fn run_group<T: Send>(
+    command: Command,
+    feed: Option<&Feed<'_>>,
+    read: impl FnOnce(ChildStdout) -> T + Send,
+    limit: Duration,
+) -> Result<(Done, T), SandboxError> {
+    run_inner(command, feed, read, limit, true)
+}
+
+#[cfg(unix)]
+fn kill_group(pid: u32) {
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn run_inner<T: Send>(
+    mut command: Command,
+    feed: Option<&Feed<'_>>,
+    read: impl FnOnce(ChildStdout) -> T + Send,
+    limit: Duration,
+    group: bool,
+) -> Result<(Done, T), SandboxError> {
+    #[cfg(unix)]
+    if group {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     let program = command.get_program().to_string_lossy().into_owned();
     command
         .stdin(if feed.is_some() {
@@ -240,6 +276,10 @@ pub(crate) fn run<T: Send>(
             }
         };
         let elapsed = start.elapsed();
+        #[cfg(unix)]
+        if group {
+            kill_group(child.id());
+        }
         let feed_error = feeder.join().ok().flatten();
         let output = reader
             .join()

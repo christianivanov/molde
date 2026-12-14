@@ -6,6 +6,10 @@
 //! - `2`: usage or configuration error
 //! - `3`: calibration failed, results are untrusted
 
+mod extract;
+mod rebuild;
+mod runs;
+
 use std::path::Path;
 use std::process::{Command as Process, ExitCode};
 
@@ -41,6 +45,12 @@ enum Command {
         /// Number of rebuilds
         #[arg(short = 'n', long)]
         n: Option<u32>,
+        /// The run to rebuild, such as 2026-12-13T01-50-00Z (default: the latest)
+        #[arg(long)]
+        run: Option<String>,
+        /// Let agents other than the mock run with sandbox backend "none"
+        #[arg(long)]
+        allow_unsandboxed: bool,
     },
     /// Run the identity and sensitivity checks
     Calibrate,
@@ -83,8 +93,7 @@ impl Command {
     /// The SPEC.md §12 task that implements this command, if one is scheduled.
     fn task(&self) -> Option<&'static str> {
         match self {
-            Command::Extract => Some("M1"),
-            Command::Rebuild { .. } => Some("T2.2"),
+            Command::Extract | Command::Rebuild { .. } | Command::Init { .. } => None,
             Command::Calibrate => Some("T3.5"),
             Command::Diff => Some("T3.1"),
             Command::Classify => Some("T4.2"),
@@ -92,7 +101,6 @@ impl Command {
             Command::Propose { .. } => Some("T5.1"),
             Command::Run { .. } => Some("T5.3"),
             Command::Probe => Some("T6.1"),
-            Command::Init { .. } => Some("T0.2"),
             Command::Cost => None,
         }
     }
@@ -102,6 +110,16 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Init { force } => init(force),
+        Command::Extract => extract::extract(),
+        Command::Rebuild {
+            n,
+            run,
+            allow_unsandboxed,
+        } => rebuild::rebuild(&rebuild::Options {
+            n,
+            run,
+            allow_unsandboxed,
+        }),
         other => {
             let task = other
                 .task()

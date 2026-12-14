@@ -1,16 +1,18 @@
-//! One isolated workspace: a container with a fresh copy of the blank crate.
+//! One workspace for one rebuild: a fresh copy of the blank crate, in a container or, without
+//! isolation, in a local directory.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::SandboxError;
-use crate::archive::{self, SKIPPED_TOP, Unpacked, pack_dir, pack_file, workspace_path};
-use crate::docker::{self, CLI_TIMEOUT, Captured, Docker, capture};
-use crate::error::io_err;
-use crate::image::{CARGO_HOME, SANDBOX_USER, SandboxImage, TARGET_DIR, VENDOR_DIR, WORKSPACE};
+use crate::archive::Unpacked;
+use crate::container::Container;
+use crate::docker::{Captured, Docker};
+use crate::image::SandboxImage;
+use crate::local::Local;
 use crate::vendor::VendorVolume;
 
-/// Resource limits of one sandbox.
+/// Resource limits of one sandbox. The local backend enforces only the output and export limits.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Limits {
     /// CPUs the container may use.
@@ -40,7 +42,7 @@ impl Default for Limits {
     }
 }
 
-/// What a sandbox is made from.
+/// What a Docker sandbox is made from.
 #[derive(Debug, Clone, Copy)]
 pub struct SandboxSpec<'a> {
     pub image: &'a SandboxImage,
@@ -48,7 +50,7 @@ pub struct SandboxSpec<'a> {
     pub vendor: Option<&'a VendorVolume>,
     pub limits: Limits,
     /// Wall-clock budget of the whole sandbox (`rebuild.max_wall_secs`). When it runs out the
-    /// container is stopped; the workspace can still be read and exported.
+    /// sandbox stops running commands; the workspace can still be read and exported.
     pub wall: Duration,
 }
 
@@ -59,8 +61,8 @@ pub enum ExecStatus {
     Exited(i32),
     /// It ran past its own timeout and was killed.
     TimedOut,
-    /// The sandbox's wall-clock budget ran out, before or during the command. The container is
-    /// stopped and runs nothing more.
+    /// The sandbox's wall-clock budget ran out, before or during the command. The sandbox runs
+    /// nothing more.
     Expired,
 }
 
@@ -77,69 +79,94 @@ impl ExecOutput {
     pub fn success(&self) -> bool {
         self.status == ExecStatus::Exited(0)
     }
+
+    fn not_run(status: ExecStatus) -> Self {
+        Self {
+            status,
+            stdout: Captured::default(),
+            stderr: Captured::default(),
+            elapsed: Duration::ZERO,
+        }
+    }
 }
 
-/// Extra time a command gets past its timeout before the host kills the container.
-const KILL_GRACE: Duration = Duration::from_secs(10);
-/// Exit code of `timeout(1)` when the command ran out of time.
-const TIMEOUT_EXIT: i32 = 124;
+/// How a backend's command ended, before the sandbox's own bookkeeping.
+pub(crate) struct Ran {
+    pub code: Option<i32>,
+    /// It ran out of time.
+    pub over: bool,
+    pub stdout: Captured,
+    pub stderr: Captured,
+    pub elapsed: Duration,
+}
 
-/// An isolated workspace (ADR-003): a container with no network, no capabilities, a read-only
-/// root filesystem and resource limits, running as an unprivileged user. It holds a copy of one
-/// directory and, optionally, vendored dependencies; nothing from the host is mounted, and no
-/// host environment variable is passed. Every command starts with no process left over from the
-/// previous one. The container and its volumes are removed on drop.
+#[derive(Debug)]
+enum Backend {
+    Docker(Container),
+    Local(Local),
+}
+
+/// A workspace for one rebuild, holding a copy of one directory (the blank crate).
+///
+/// - [`Sandbox::docker`] isolates it (ADR-003): a container with no network, no capabilities, a
+///   read-only root filesystem and resource limits, running as an unprivileged user. Nothing
+///   from the host is mounted and no host environment variable is passed. Every command starts
+///   with no process left over from the previous one.
+/// - [`Sandbox::local`] does not: commands run on the host, in a temporary directory, with a
+///   reduced environment. It is for developing molde and for `MockAgent`, which runs nothing
+///   the agent wrote. `backend = "none"`.
+///
+/// Both remove what they created on drop.
 #[derive(Debug)]
 pub struct Sandbox {
-    docker: Docker,
-    container: String,
+    backend: Backend,
     deadline: Instant,
     limits: Limits,
     stopped: bool,
 }
 
 impl Sandbox {
-    /// Creates a sandbox whose workspace is a copy of `workspace` (a blank crate). Only that
-    /// directory is copied, without `target/` or `.git`; symbolic links in it are left out.
-    pub fn create(
+    /// A container whose workspace is a copy of `workspace`. Only that directory is copied,
+    /// without `target/` or `.git`; symbolic links in it are left out.
+    pub fn docker(
         docker: &Docker,
         spec: &SandboxSpec<'_>,
         workspace: &Path,
     ) -> Result<Self, SandboxError> {
-        if !workspace.is_dir() {
-            return Err(SandboxError::Io {
-                path: workspace.to_owned(),
-                source: std::io::Error::from(std::io::ErrorKind::NotFound),
-            });
-        }
-        let args = create_args(spec);
-        let container = docker.output(&args, CLI_TIMEOUT)?;
-        let mut sandbox = Self {
-            docker: docker.clone(),
-            container,
-            deadline: Instant::now() + spec.wall,
+        let deadline = Instant::now() + spec.wall;
+        let container = Container::create(docker, spec, workspace)?;
+        Ok(Self {
+            backend: Backend::Docker(container),
+            deadline,
             limits: spec.limits,
-            stopped: true,
-        };
-        let feed = |w: &mut dyn std::io::Write| pack_dir(workspace, &SKIPPED_TOP, w);
-        sandbox.copy_in(WORKSPACE, &feed)?;
-        let config = spec.vendor.map_or_else(
-            || offline_only_config().to_owned(),
-            |v| v.cargo_config().to_owned(),
-        );
-        let feed =
-            |w: &mut dyn std::io::Write| pack_file(Path::new("config.toml"), config.as_bytes(), w);
-        sandbox.copy_in(CARGO_HOME, &feed)?;
-        sandbox
-            .docker
-            .output(&["start", sandbox.container.as_str()], CLI_TIMEOUT)?;
-        sandbox.stopped = false;
-        Ok(sandbox)
+            stopped: false,
+        })
     }
 
-    /// The container's id.
-    pub fn id(&self) -> &str {
-        &self.container
+    /// A temporary directory on the host holding a copy of `workspace`, copied as for
+    /// [`Sandbox::docker`]. **No isolation**: commands see the host's files and network.
+    pub fn local(workspace: &Path, limits: Limits, wall: Duration) -> Result<Self, SandboxError> {
+        let deadline = Instant::now() + wall;
+        let local = Local::create(workspace, &limits)?;
+        Ok(Self {
+            backend: Backend::Local(local),
+            deadline,
+            limits,
+            stopped: false,
+        })
+    }
+
+    /// Whether commands run isolated from the host.
+    pub fn isolated(&self) -> bool {
+        matches!(self.backend, Backend::Docker(_))
+    }
+
+    /// The container's id, or the local workspace's path.
+    pub fn id(&self) -> String {
+        match &self.backend {
+            Backend::Docker(c) => c.id().to_owned(),
+            Backend::Local(l) => l.workspace().display().to_string(),
+        }
     }
 
     /// Time left on the wall-clock budget.
@@ -152,10 +179,10 @@ impl Sandbox {
         self.remaining().is_zero()
     }
 
-    /// Runs `argv` in the workspace, as the sandbox user, killing it after `timeout` or when the
-    /// wall-clock budget runs out, whichever comes first. `stdin` is fed to it, if given.
-    /// Afterwards the container is restarted, so nothing it left running survives; files in the
-    /// workspace, the target directory and `CARGO_HOME` persist, `/tmp` does not.
+    /// Runs `argv` in the workspace, killing it after `timeout` or when the wall-clock budget
+    /// runs out, whichever comes first. `stdin` is fed to it, if given. Nothing it started
+    /// outlives it (in a container; locally, a process that starts its own session escapes).
+    /// Files in the workspace and the build output persist between commands.
     pub fn exec(
         &mut self,
         argv: &[&str],
@@ -167,274 +194,76 @@ impl Sandbox {
         }
         if self.stopped || self.expired() {
             self.stop()?;
-            return Ok(ExecOutput {
-                status: ExecStatus::Expired,
-                stdout: Captured::default(),
-                stderr: Captured::default(),
-                elapsed: Duration::ZERO,
-            });
+            return Ok(ExecOutput::not_run(ExecStatus::Expired));
         }
         let budget = timeout.min(self.remaining());
         let cut_by_wall = budget < timeout;
         // `timeout 0` would mean no timeout at all.
         if budget < Duration::from_millis(1) {
-            let status = if cut_by_wall {
+            if cut_by_wall {
                 self.stop()?;
-                ExecStatus::Expired
-            } else {
-                ExecStatus::TimedOut
-            };
-            return Ok(ExecOutput {
-                status,
-                stdout: Captured::default(),
-                stderr: Captured::default(),
-                elapsed: Duration::ZERO,
-            });
+                return Ok(ExecOutput::not_run(ExecStatus::Expired));
+            }
+            return Ok(ExecOutput::not_run(ExecStatus::TimedOut));
         }
-        let secs = format!("{:.3}", budget.as_secs_f64());
-        let mut args = vec!["exec"];
-        if stdin.is_some() {
-            args.push("--interactive");
-        }
-        args.extend([
-            "--user",
-            SANDBOX_USER,
-            "--workdir",
-            WORKSPACE,
-            self.container.as_str(),
-        ]);
-        args.extend(["timeout", "--kill-after=2", secs.as_str()]);
-        args.extend(argv);
-
         let cap = self.limits.output_bytes;
-        let feed_bytes = stdin.unwrap_or_default();
-        let feed = |w: &mut dyn std::io::Write| w.write_all(feed_bytes);
-        let (done, stdout) = docker::run(
-            self.docker.command(&args),
-            stdin.is_some().then_some(&feed as &docker::Feed<'_>),
-            |out| capture(out, cap),
-            budget + KILL_GRACE,
-        )?;
-
-        let over = done.timed_out
-            || done.code == Some(TIMEOUT_EXIT)
-            || (done.code == Some(128 + 9) && done.elapsed >= budget);
-        let status = match done.code {
-            _ if over && cut_by_wall => ExecStatus::Expired,
-            Some(code) if !over => ExecStatus::Exited(code),
+        let ran = match &mut self.backend {
+            Backend::Docker(c) => c.run(argv, stdin, budget, cap)?,
+            Backend::Local(l) => l.run(argv, stdin, budget, cap)?,
+        };
+        let status = match ran.code {
+            _ if ran.over && cut_by_wall => ExecStatus::Expired,
+            Some(code) if !ran.over => ExecStatus::Exited(code),
             _ => ExecStatus::TimedOut,
         };
         if self.expired() {
             self.stop()?;
-        } else {
-            self.reset()?;
+        } else if let Backend::Docker(c) = &mut self.backend {
+            c.reset()?;
         }
         Ok(ExecOutput {
             status,
-            stdout,
-            stderr: done.stderr,
-            elapsed: done.elapsed,
+            stdout: ran.stdout,
+            stderr: ran.stderr,
+            elapsed: ran.elapsed,
         })
     }
 
     /// Reads a file of the workspace, at most `limit` bytes. Works after the budget ran out.
     pub fn read_file(&self, rel: &str, limit: u64) -> Result<Vec<u8>, SandboxError> {
-        let path = workspace_path(rel)?;
-        let source = format!("{}:{WORKSPACE}/{}", self.container, path.display());
-        let args = ["cp", source.as_str(), "-"];
-        let (done, bytes) = docker::run(
-            self.docker.command(&args),
-            None,
-            |out| archive::single_file(out, rel, limit),
-            CLI_TIMEOUT,
-        )?;
-        done.success("docker cp")?;
-        bytes
+        match &self.backend {
+            Backend::Docker(c) => c.read_file(rel, limit),
+            Backend::Local(l) => l.read_file(rel, limit),
+        }
     }
 
     /// Writes a file of the workspace, creating its directories.
     pub fn write_file(&self, rel: &str, bytes: &[u8]) -> Result<(), SandboxError> {
-        let path = workspace_path(rel)?;
-        let feed = |w: &mut dyn std::io::Write| pack_file(&path, bytes, w);
-        self.copy_in(WORKSPACE, &feed)
+        match &self.backend {
+            Backend::Docker(c) => c.write_file(rel, bytes),
+            Backend::Local(l) => l.write_file(rel, bytes),
+        }
     }
 
     /// Copies the workspace out into `dest`, which must not exist or be empty. Only regular
-    /// files and directories come out, within [`Limits::export_bytes`]. Works after the budget ran out.
+    /// files and directories come out, within [`Limits::export_bytes`]. Works after the budget
+    /// ran out.
     pub fn export(&self, dest: &Path) -> Result<Unpacked, SandboxError> {
-        if dest.exists() {
-            if std::fs::read_dir(dest)
-                .map_err(io_err(dest))?
-                .next()
-                .is_some()
-            {
-                return Err(SandboxError::NotEmpty(dest.to_owned()));
-            }
-        } else {
-            std::fs::create_dir_all(dest).map_err(io_err(dest))?;
-        }
-        let source = format!("{}:{WORKSPACE}/.", self.container);
-        let args = ["cp", source.as_str(), "-"];
+        crate::archive::prepare_dest(dest)?;
         let limit = self.limits.export_bytes;
-        let (done, unpacked) = docker::run(
-            self.docker.command(&args),
-            None,
-            |out| archive::unpack(out, dest, limit),
-            CLI_TIMEOUT,
-        )?;
-        let unpacked = unpacked?;
-        done.success("docker cp")?;
-        Ok(unpacked)
+        match &self.backend {
+            Backend::Docker(c) => c.export(dest, limit),
+            Backend::Local(l) => l.export(dest, limit),
+        }
     }
 
-    fn copy_in(&self, dir: &str, feed: &docker::Feed<'_>) -> Result<(), SandboxError> {
-        let target = format!("{}:{dir}", self.container);
-        self.docker
-            .feed(
-                &["cp", "--archive", "-", target.as_str()],
-                feed,
-                CLI_TIMEOUT,
-            )
-            .map(drop)
-    }
-
-    /// Kills every process and starts the container again.
-    fn reset(&mut self) -> Result<(), SandboxError> {
-        self.docker.output(
-            &["restart", "-t", "0", self.container.as_str()],
-            CLI_TIMEOUT,
-        )?;
-        Ok(())
-    }
-
-    /// Stops the container for good.
     fn stop(&mut self) -> Result<(), SandboxError> {
         if !self.stopped {
-            self.docker
-                .output(&["kill", self.container.as_str()], CLI_TIMEOUT)
-                .or_else(|e| match self.running() {
-                    Ok(false) => Ok(String::new()),
-                    _ => Err(e),
-                })?;
+            if let Backend::Docker(c) = &mut self.backend {
+                c.stop()?;
+            }
             self.stopped = true;
         }
         Ok(())
-    }
-
-    fn running(&self) -> Result<bool, SandboxError> {
-        let args = [
-            "inspect",
-            "--format",
-            "{{.State.Running}}",
-            self.container.as_str(),
-        ];
-        Ok(self.docker.output(&args, CLI_TIMEOUT)? == "true")
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let args = ["rm", "--force", "--volumes", self.container.as_str()];
-        let _ = docker::run(self.docker.command(&args), None, |_| (), CLI_TIMEOUT);
-    }
-}
-
-/// Cargo configuration for a sandbox without vendored dependencies.
-fn offline_only_config() -> &'static str {
-    "[net]\noffline = true\n"
-}
-
-/// The `docker create` arguments of a sandbox. Its isolation is all here.
-pub(crate) fn create_args(spec: &SandboxSpec<'_>) -> Vec<String> {
-    let limits = &spec.limits;
-    let mut args: Vec<String> = [
-        "create",
-        "--label",
-        "molde.sandbox=1",
-        "--user",
-        SANDBOX_USER,
-        "--network",
-        "none",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges",
-        "--read-only",
-        "--init",
-        "--hostname",
-        "sandbox",
-    ]
-    .map(String::from)
-    .into();
-    args.push("--tmpfs".into());
-    args.push(format!("/tmp:rw,nosuid,nodev,size={}", limits.tmp_bytes));
-    args.push(format!("--cpus={}", limits.cpus));
-    args.push(format!("--memory={}", limits.memory_bytes));
-    // Equal to the memory limit: no swap.
-    args.push(format!("--memory-swap={}", limits.memory_bytes));
-    args.push(format!("--pids-limit={}", limits.pids));
-    // Anonymous volumes: private to this container and removed with it.
-    for dir in [WORKSPACE, TARGET_DIR, CARGO_HOME] {
-        args.push("--mount".into());
-        args.push(format!("type=volume,dst={dir}"));
-    }
-    if let Some(vendor) = spec.vendor {
-        args.push("--mount".into());
-        args.push(format!(
-            "type=volume,src={},dst={VENDOR_DIR},readonly",
-            vendor.name()
-        ));
-    }
-    args.push(spec.image.tag.clone());
-    args.extend(["sleep", "infinity"].map(String::from));
-    args
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn containers_are_created_isolated() {
-        let image = SandboxImage {
-            tag: "molde-sandbox:test".into(),
-            base: "rust:1.100.0-slim".into(),
-            base_digest: None,
-        };
-        let spec = SandboxSpec {
-            image: &image,
-            vendor: None,
-            limits: Limits::default(),
-            wall: Duration::from_secs(60),
-        };
-        let args = create_args(&spec).join(" ");
-        for flag in [
-            "--network none",
-            "--cap-drop ALL",
-            "--security-opt no-new-privileges",
-            "--read-only",
-            "--user 1000:1000",
-            "--memory=4294967296",
-            "--memory-swap=4294967296",
-            "--pids-limit=512",
-            "--cpus=2",
-            "type=volume,dst=/work",
-            "type=volume,dst=/target",
-        ] {
-            assert!(args.contains(flag), "missing {flag} in {args}");
-        }
-        // Nothing from the host: no bind mounts, no environment, no privileges.
-        for flag in [
-            "type=bind",
-            "--volume",
-            "-v ",
-            "--env",
-            "-e ",
-            "--privileged",
-            "--cap-add",
-        ] {
-            assert!(!args.contains(flag), "unexpected {flag} in {args}");
-        }
-        assert!(args.ends_with("molde-sandbox:test sleep infinity"));
     }
 }

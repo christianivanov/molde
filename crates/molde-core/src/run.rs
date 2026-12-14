@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::macros::format_description;
 
-use crate::config::{AgentSpec, Config, MAX_REBUILDS};
+use crate::config::{AgentSpec, Config, MAX_REBUILDS, SandboxBackend};
+
+/// The file in each rebuild's directory that records how the rebuild went.
+pub const REBUILD_RECORD: &str = "molde-rebuild.json";
 
 /// The `run.json` schema version this build reads and writes.
 pub const RUN_SCHEMA_VERSION: u32 = 1;
@@ -179,6 +182,17 @@ pub struct Toolchain {
     pub cargo: Option<String>,
 }
 
+/// Where the rebuilds ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxRecord {
+    pub backend: SandboxBackend,
+    /// The sandbox image's local tag, for the Docker backend.
+    pub image: Option<String>,
+    /// The image it was built from, and its registry digest when known (ADR-003).
+    pub base_image: Option<String>,
+    pub base_digest: Option<String>,
+}
+
 /// The crate under analysis.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TargetInfo {
@@ -200,6 +214,9 @@ pub struct RunManifest {
     pub target: TargetInfo,
     /// The configuration the run used, including the seed and blindness level.
     pub config: Config,
+    /// Where the rebuilds ran; `None` before any.
+    #[serde(default)]
+    pub sandbox: Option<SandboxRecord>,
     pub rebuilds: Vec<RebuildRecord>,
 }
 
@@ -239,6 +256,7 @@ impl RunManifest {
             toolchain: Toolchain::default(),
             target,
             config,
+            sandbox: None,
             rebuilds: Vec::new(),
         }
     }
@@ -328,8 +346,19 @@ impl RunLayout {
         self.root.join("rebuilds")
     }
 
+    /// One rebuild's source, as its agent left it, with its outcome in [`REBUILD_RECORD`].
     pub fn rebuild(&self, id: RebuildId) -> PathBuf {
         self.rebuilds().join(id.to_string())
+    }
+
+    /// What extraction selected, changed and split.
+    pub fn extract_json(&self) -> PathBuf {
+        self.root.join("extract.json")
+    }
+
+    /// The blank crate's dependencies, vendored for the Docker sandbox.
+    pub fn vendor(&self) -> PathBuf {
+        self.root.join("vendor")
     }
 
     pub fn harness(&self) -> PathBuf {

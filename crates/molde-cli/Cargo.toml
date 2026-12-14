@@ -12,13 +12,20 @@ name = "molde"
 path = "src/main.rs"
 
 [dependencies]
+molde-agent.workspace = true
 molde-core.workspace = true
+molde-extract.workspace = true
+molde-sandbox.workspace = true
 
 anyhow.workspace = true
 clap.workspace = true
+serde_json.workspace = true
+time.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 molde-core.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]
