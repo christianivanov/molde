@@ -1,6 +1,6 @@
 //! Reading the attributes that matter to selection.
 
-use syn::{Attribute, Meta};
+use syn::{Attribute, Item, Meta};
 
 /// `#[cfg(test)]`. Other `cfg` predicates are ignored: the item counts as present.
 pub(crate) fn is_cfg_test(attrs: &[Attribute]) -> bool {
@@ -13,6 +13,26 @@ pub(crate) fn is_cfg_test(attrs: &[Attribute]) -> bool {
 /// `#[test]`, or `#[cfg(test)]`: the item is not part of the library.
 pub(crate) fn is_test_only(attrs: &[Attribute]) -> bool {
     is_cfg_test(attrs) || attrs.iter().any(|attr| attr.path().is_ident("test"))
+}
+
+/// [`is_test_only`] for an item's attributes. Modules count only with `#[cfg(test)]`.
+pub(crate) fn item_is_test_only(item: &Item) -> bool {
+    let attrs = match item {
+        Item::Fn(i) => &i.attrs,
+        Item::Impl(i) => &i.attrs,
+        Item::Mod(i) => return is_cfg_test(&i.attrs),
+        Item::Struct(i) => &i.attrs,
+        Item::Enum(i) => &i.attrs,
+        Item::Union(i) => &i.attrs,
+        Item::Const(i) => &i.attrs,
+        Item::Static(i) => &i.attrs,
+        Item::Trait(i) => &i.attrs,
+        Item::Type(i) => &i.attrs,
+        Item::Use(i) => &i.attrs,
+        Item::Macro(i) => &i.attrs,
+        _ => return false,
+    };
+    is_test_only(attrs)
 }
 
 /// `#[non_exhaustive]`.

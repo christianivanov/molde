@@ -1,19 +1,24 @@
 //! Builds the blank crate: selects target functions, blanks bodies, splits tests, obfuscates (SPEC.md §5.1).
 //!
-//! So far: loading a target crate ([`CrateSource`]) and selecting its target functions with their
-//! eligibility ([`select`]).
+//! So far: loading a target crate ([`CrateSource`]), selecting its target functions with their
+//! eligibility ([`select`]), and writing the blank crate ([`blank_crate`]).
 
 use std::path::PathBuf;
 
 mod attrs;
+mod blank;
 mod eligibility;
 mod glob;
 mod index;
+mod output;
+mod rewrite;
 mod select;
 mod source;
 
+pub use blank::{BlankReason, FnAction, FnChange};
 pub use eligibility::{ProblemKind, TypeProblem};
 pub use glob::{FnFilter, PathGlob};
+pub use output::{BlankCrate, BlankOptions, blank_crate};
 pub use select::{Eligibility, Site, SkipReason, Target, TargetKind, select};
 pub use source::{CrateSource, ModuleSource};
 
@@ -47,6 +52,8 @@ pub enum ExtractError {
         declared_in: PathBuf,
         candidates: Vec<PathBuf>,
     },
+    #[error("{} exists and is not empty", path.display())]
+    OutputNotEmpty { path: PathBuf },
     #[error("invalid glob `{glob}`: {reason}")]
     InvalidGlob { glob: String, reason: String },
 }

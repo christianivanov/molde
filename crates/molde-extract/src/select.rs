@@ -25,6 +25,8 @@ pub struct Target {
     pub file: PathBuf,
     /// The line of its name in that file.
     pub line: usize,
+    /// The column of its name, counted from 1.
+    pub column: usize,
     pub eligibility: Eligibility,
 }
 
@@ -124,6 +126,7 @@ pub fn select(source: &CrateSource, filter: &FnFilter) -> Vec<Target> {
                         kind: TargetKind::Free,
                         file: module.file.clone(),
                         line: f.sig.ident.span().start().line,
+                        column: f.sig.ident.span().start().column + 1,
                         eligibility,
                     });
                 }
@@ -166,6 +169,7 @@ pub fn select(source: &CrateSource, filter: &FnFilter) -> Vec<Target> {
                             },
                             file: module.file.clone(),
                             line: f.sig.ident.span().start().line,
+                            column: f.sig.ident.span().start().column + 1,
                             eligibility,
                         });
                     }
@@ -178,7 +182,7 @@ pub fn select(source: &CrateSource, filter: &FnFilter) -> Vec<Target> {
 }
 
 /// The last segment of an impl's self type: `Point` for `impl Point` or `impl geom::Point<T>`.
-fn type_name(ty: &Type) -> Option<String> {
+pub(crate) fn type_name(ty: &Type) -> Option<String> {
     match ty {
         Type::Path(p) if p.qself.is_none() => p.path.segments.last().map(|s| s.ident.to_string()),
         _ => None,

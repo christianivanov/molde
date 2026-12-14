@@ -77,15 +77,6 @@ killed. One bad rebuild would take down the run.
 sketches how this interacts with shrinking.
 *Decide by:* T3.1.
 
-### Q10. Private helpers referenced by unit tests — §5.1.3
-
-Spec: delete private helpers used only by target functions. But unit tests in `#[cfg(test)] mod tests` often call
-private helpers directly; deleting them breaks the visible tests.
-
-*Proposal:* a private helper referenced by any visible test is kept as a blanked signature (`todo!()`) instead of being
-deleted.
-*Decide by:* T1.2.
-
 ## Process
 
 ### Q11. Validate the signal before building the infrastructure — §12
@@ -128,7 +119,24 @@ those derives, so such types are eligible only when they are fully public.
 dependency on the original and on each rebuild. Then count `cfg_attr` derives as eligible.
 *Decide by:* T3.3.
 
+### Q16. Methods with `self` keep their bodies, and so do the helpers they share with targets — §5.1.3
+
+v0.1 targets only functions without `self`, so methods keep their bodies, and a private helper used by both a target
+and a method stays visible. In crates whose logic lives mostly in methods, the blank crate can show the agent much of
+what a target does. The spec accepts this until v0.2 (stateful histories), but it weakens the measurement on such
+crates.
+
+*Proposal:* report, per target, whether a kept body calls a helper the target also calls (a "leaked helper"), and
+flag such targets in the report. Look at how common it is in the benchmark crates before deciding more.
+*Decide by:* T4.3.
+
 ## Resolved
+
+### Q10. Private helpers referenced by unit tests — §5.1.3
+
+Decided in T1.2, as proposed, with one change: a private helper that any test references, visible or hidden, keeps
+its signature with a `todo!()` body instead of being deleted. Hidden tests count too, because they run against the
+rebuilds later and must still compile.
 
 ### Q8, Q9. Untrusted code in the harness; agents need network — §5.2, §5.3
 
@@ -189,6 +197,40 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   type has a public path, every field is `pub` (enum variant fields always are), every field type is eligible, and
   neither the type nor a variant is `#[non_exhaustive]`. A type that derives both `Serialize` and `Deserialize` only
   needs a public path. Only a plain `#[derive]` counts, not one behind `cfg_attr` (see Q15).
+
+### Choices made in T1.2 where the spec was silent — §5.1.3–4, §7
+
+- **Printing.** Files are parsed, changed as `syn` trees and printed with `prettyplease`. Plain comments are not part
+  of the tree, so they disappear at every level, and the formatting is normalized. Inner docs, docs on public items
+  and the rest follow the blindness level.
+- **What is blanked.** Target bodies, trait impl bodies and also **trait default method bodies** (they are
+  implementation, not interface). Methods with `self` are not targets in v0.1 and keep their bodies (see Q16).
+- **Bodies that stay, so the blank crate compiles.** A function whose return type contains `impl Trait` (`todo!()` has
+  type `!`, which does not implement `Iterator` and most traits). A `const fn` used where code runs at compile time:
+  consts, statics, `const` blocks, array lengths, enum discriminants, const generic arguments, in the library or in
+  tests. `extract` reports both (`KeptImplTrait`, `KeptConstEval`).
+- **Helpers.** Any function that is not `pub` is a helper. One that code we keep uses is kept. One that only blanked
+  code used is deleted, together with the `use` lines that imported it through the crate's own paths. "Uses" is
+  decided by name, over-approximated: identifiers anywhere in the kept code, macro bodies included, plus words
+  inside string literals (`#[serde(default = "name")]`).
+- **Docs by level.** L0: none. L1 and L2: docs on items declared `pub` (whatever their module, since re-exports make
+  them public API), on the fields and variants of public types, on the items of public traits and trait impls, and the
+  inner docs of `pub` modules. Test code never keeps docs. `#[doc = include_str!(...)]` and other non-literal docs are
+  dropped at every level. Doctests live in docs, so at L0 they are gone; T1.3 decides how visible doctests reach the
+  agent.
+- **Lint attributes.** Crate-level `#![deny]`, `#![forbid]` and `#![warn]` (also behind `cfg_attr`) are removed, and so is
+  `[lints]` in `Cargo.toml`: blank bodies leave unused arguments, and stripped docs would trip `missing_docs`.
+- **What goes in `blank/`.** `Cargo.toml` (rewritten), `Cargo.lock`, the library's module files, non-Rust data files
+  next to them except Markdown, `tests/` (comments and docs stripped), the build script, and at L2 the README.
+  `Cargo.toml` loses `[[bin]]`, `[[example]]` and `[[bench]]` (with `autobins`, `autoexamples`, `autobenches = false`),
+  gains an empty `[workspace]` so it builds wherever the run directory is, and below L2 loses the crate's prose
+  (`description`, `readme`, `keywords`, `categories`, `homepage`, `documentation`, `repository`).
+- **Not handled yet.** `[package]` keys inherited from a workspace (`version.workspace = true`), and
+  `include!`/`include_str!` of files outside the library directory. Crates published on crates.io have neither of the
+  first; the second is rare.
+- **Checked on real crates.** Besides the fixtures, 26 crates from the local cargo registry (semver, regex-syntax,
+  memchr, num-traits, roxmltree, either, bitflags, ...): every one whose original builds offline also builds blanked,
+  tests included wherever the original's tests build offline.
 
 ### License — §16
 
