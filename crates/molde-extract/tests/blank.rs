@@ -29,6 +29,7 @@ fn options(level: Blindness) -> BlankOptions {
         blindness: level,
         hidden_ratio: 0.2,
         seed: 42,
+        obfuscate: false,
     }
 }
 
@@ -341,5 +342,133 @@ fn copy_dir(from: &Path, to: &Path) {
         } else {
             fs::copy(entry.path(), to.join(name)).unwrap();
         }
+    }
+}
+
+/// Every Rust file under `dir`, with its path relative to `dir`.
+fn rust_sources(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        for entry in fs::read_dir(&current).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n != "target") {
+                    pending.push(path);
+                }
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = fs::read_to_string(&path).unwrap();
+                found.push((path.strip_prefix(dir).unwrap().to_path_buf(), text));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn obfuscated_fixtures_still_compile_with_their_visible_tests() {
+    let work = tempfile::tempdir().unwrap();
+    let target_dir = work.path().join("target");
+    for name in FIXTURES {
+        for level in LEVELS {
+            let out = work.path().join(format!("{name}-{level:?}"));
+            let options = BlankOptions {
+                obfuscate: true,
+                ..options(level)
+            };
+            let result = blank_crate(&fixture(name), &out, &hidden_dir(&out), &options).unwrap();
+            assert!(result.renames.is_some());
+            let output = Command::new(cargo())
+                .args(["check", "--all-targets", "--offline", "--quiet"])
+                .current_dir(&out)
+                .env("CARGO_TARGET_DIR", &target_dir)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{name} at {level:?}:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn obfuscation_keeps_behavior() {
+    // With no function selected, nothing is blanked but trait impls (and the fixtures other than
+    // `dur` have none), so the visible tests of the obfuscated crate must pass.
+    let work = tempfile::tempdir().unwrap();
+    let target_dir = work.path().join("target");
+    let nothing = FnFilter::new(&["crate::no_such_function"], &[] as &[&str]).unwrap();
+    for name in FIXTURES.iter().filter(|n| **n != "dur") {
+        let out = work.path().join(name);
+        let options = BlankOptions {
+            filter: nothing.clone(),
+            obfuscate: true,
+            ..options(Blindness::L1)
+        };
+        blank_crate(&fixture(name), &out, &hidden_dir(&out), &options).unwrap();
+        let output = Command::new(cargo())
+            .args(["test", "--offline", "--quiet"])
+            .current_dir(&out)
+            .env("CARGO_TARGET_DIR", &target_dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{name}:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn obfuscated_dur_shows_none_of_its_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("blank");
+    let options = BlankOptions {
+        obfuscate: true,
+        ..options(Blindness::L1)
+    };
+    let result = blank_crate(&fixture("dur"), &out, &hidden_dir(&out), &options).unwrap();
+    let map = result.renames.unwrap();
+    assert_eq!(map.crate_name, "dur");
+    assert_eq!(map.path("dur::parse_duration"), "target_crate::fn_1");
+
+    let sources = rust_sources(&out);
+    let files: Vec<&Path> = sources.iter().map(|(p, _)| p.as_path()).collect();
+    assert!(files.contains(&Path::new("tests/test1.rs")), "{files:?}");
+    for (path, text) in &sources {
+        for name in [
+            "parse_duration",
+            "MissingNumber",
+            "dur::",
+            "a_day_and_a_half",
+        ] {
+            assert!(
+                !text.contains(name),
+                "{name} in {}:\n{text}",
+                path.display()
+            );
+        }
+    }
+    // `std::string::ParseError` exists, so the name may refer to std somewhere: it stays.
+    assert!(!map.idents.contains_key("ParseError"));
+    assert!(read(&out, "src/error.rs").contains("pub enum ParseError"));
+    let manifest = read(&out, "Cargo.toml");
+    assert!(manifest.contains("name = \"target_crate\""), "{manifest}");
+
+    let hidden: HiddenManifest =
+        serde_json::from_str(&read(&hidden_dir(&out), HIDDEN_MANIFEST)).unwrap();
+    assert!(hidden.obfuscated);
+    for test in &hidden.tests {
+        assert!(!test.source.contains("parse_duration"), "{}", test.source);
+        assert!(
+            !test.file.starts_with("tests/api"),
+            "{}",
+            test.file.display()
+        );
     }
 }

@@ -13,18 +13,26 @@
 //! - the build script, if any, stripped the same way;
 //! - at L2, the README.
 //!
+//! With obfuscation, all of it uses the new names (see [`crate::obfuscate`]): module and test files
+//! move, the package and the library are called [`NEW_CRATE_NAME`], and the manifest loses the
+//! crate's prose at every level, with its authors and metadata.
+//!
 //! The hidden tests go to `manifest.json` in their own directory, which never enters a sandbox.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use molde_core::config::{Blindness, Config};
+use molde_core::config::{Blindness, Config, Obfuscate};
 
 use crate::ExtractError;
 use crate::blank::{FnChange, FnKey, plan};
 use crate::doctest::{self, Doctest};
 use crate::glob::FnFilter;
+use crate::obfuscate::{
+    FileMove, NEW_CRATE_NAME, RenameMap, module_files, plan_idents, rename_file, rename_source,
+    test_files as renamed_test_files,
+};
 use crate::rewrite::{FileRole, rewrite_file};
 use crate::select::{Target, select};
 use crate::source::CrateSource;
@@ -41,16 +49,21 @@ pub struct BlankOptions {
     /// Share of each test group held back, in `[0, 1)`.
     pub hidden_ratio: f64,
     pub seed: u64,
+    /// Rename the crate, its modules and its identifiers (SPEC §5.1.6).
+    pub obfuscate: bool,
 }
 
 impl BlankOptions {
-    /// The options a `molde.toml` asks for.
+    /// The options a `molde.toml` asks for. `obfuscate = "auto"` is decided by whoever runs the
+    /// extraction, which knows whether the crate is the user's own and what the memorization
+    /// probe found (§8); here it counts as off.
     pub fn from_config(config: &Config) -> Result<Self, ExtractError> {
         Ok(Self {
             filter: FnFilter::from_config(&config.target)?,
             blindness: config.rebuild.blindness,
             hidden_ratio: config.rebuild.hidden_ratio,
             seed: config.rebuild.seed,
+            obfuscate: config.rebuild.obfuscate == Obfuscate::On,
         })
     }
 }
@@ -66,6 +79,9 @@ pub struct BlankCrate {
     /// Doctests that could not be turned into tests (their code does not parse once wrapped).
     /// They are in neither side of the split.
     pub unconverted_doctests: Vec<String>,
+    /// With obfuscation, how names and files changed. Targets, changes and test ids use the
+    /// original names.
+    pub renames: Option<RenameMap>,
 }
 
 /// Package keys that describe the crate in prose. The agent sees them only at L2, with the README.
@@ -78,6 +94,9 @@ const PROSE_KEYS: &[&str] = &[
     "keywords",
     "categories",
 ];
+
+/// The version of an obfuscated package: the real one would help recognize the crate.
+const NEW_VERSION: &str = "0.0.0";
 
 /// The name of the manifest of hidden tests.
 pub const HIDDEN_MANIFEST: &str = "manifest.json";
@@ -190,12 +209,55 @@ pub fn blank_crate(
         .filter(|(group, _, t)| is_hidden(*group, &t.id))
         .map(|(_, _, t)| t.key.clone())
         .collect();
+    let manifest_path = PathBuf::from("Cargo.toml");
+    let mut manifest = read_manifest(root, &manifest_path)?;
+    let renames = options.obfuscate.then(|| {
+        let crate_name = lib_name(&manifest).unwrap_or_default();
+        let files: Vec<&syn::File> = lib_files
+            .values()
+            .map(|f| &f.ast)
+            .chain(outside_tests.iter().copied())
+            .collect();
+        let idents = plan_idents(&crate_name, &dependency_names(&manifest), &files);
+        let test_paths: Vec<PathBuf> = test_files.iter().map(|(p, _)| p.clone()).collect();
+        let mut files = module_files(&source, &idents);
+        files.extend(renamed_test_files(&test_paths, &idents));
+        RenameMap {
+            crate_name,
+            new_crate_name: NEW_CRATE_NAME.to_owned(),
+            idents,
+            files,
+        }
+    });
+    // Renames a rewritten file, which then goes to its new place.
+    let rename = |ast: &mut syn::File, path: &Path| -> Result<PathBuf, ExtractError> {
+        let Some(map) = &renames else {
+            return Ok(path.to_path_buf());
+        };
+        let to = map.file(path);
+        rename_file(
+            ast,
+            map,
+            &FileMove {
+                from: path,
+                to: &to,
+            },
+        )
+        .map_err(|source| ExtractError::Parse {
+            path: to.clone(),
+            line: source.span().start().line,
+            column: source.span().start().column + 1,
+            source,
+        })?;
+        Ok(to)
+    };
 
     // The library.
     for (path, file) in lib_files {
         let mut ast = file.ast;
         rewrite_file(&mut ast, &path, file.role, Some(&plan), &removed, level);
-        write(blank, &path, &print(ast))?;
+        let to = rename(&mut ast, &path)?;
+        write(blank, &to, &print(ast))?;
     }
     let lib_dir = source
         .modules()
@@ -221,7 +283,8 @@ pub fn blank_crate(
     };
     for (path, mut ast) in test_files {
         rewrite_file(&mut ast, &path, test_role, None, &removed, level);
-        write(blank, &path, &print(ast))?;
+        let to = rename(&mut ast, &path)?;
+        write(blank, &to, &print(ast))?;
     }
     let tests_dir = Path::new("tests");
     if root.join(tests_dir).is_dir() {
@@ -236,16 +299,15 @@ pub fn blank_crate(
         .filter(|(id, _)| !is_hidden(TestGroup::Doctest, id))
         .map(|(_, text)| text.as_str())
         .collect();
-    let manifest_path = PathBuf::from("Cargo.toml");
-    let mut manifest = read_manifest(root, &manifest_path)?;
     if !visible_doctests.is_empty() {
         let text = doctest_prelude(&manifest) + &visible_doctests.join("\n");
-        let ast = syn::parse_file(&text).map_err(|source| ExtractError::Parse {
+        let mut ast = syn::parse_file(&text).map_err(|source| ExtractError::Parse {
             path: doctest_file.clone(),
             line: source.span().start().line,
             column: source.span().start().column + 1,
             source,
         })?;
+        rename(&mut ast, &doctest_file)?;
         write(blank, &doctest_file, &print(ast))?;
     }
 
@@ -259,9 +321,19 @@ pub fn blank_crate(
     if level == Blindness::L2
         && let Some(readme) = readme(root, &manifest)
     {
-        copy(root, blank, &readme)?;
+        match &renames {
+            Some(map) => write(blank, &readme, &map.text(&read_text(root, &readme)?))?,
+            None => copy(root, blank, &readme)?,
+        }
     }
+    let package_name = package(&manifest)
+        .and_then(|p| p.get("name"))
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned);
     let doctest_target = (!visible_doctests.is_empty()).then_some(doctest_file.as_path());
+    if let Some(map) = &renames {
+        obfuscate_manifest(&mut manifest, map);
+    }
     rewrite_manifest(&mut manifest, level, doctest_target);
     write(
         blank,
@@ -270,7 +342,13 @@ pub fn blank_crate(
     )?;
     let lock = PathBuf::from("Cargo.lock");
     if root.join(&lock).is_file() {
-        copy(root, blank, &lock)?;
+        match (&renames, &package_name) {
+            (Some(_), Some(name)) => {
+                let text = rename_lock_package(&read_text(root, &lock)?, name);
+                write(blank, &lock, &text)?;
+            }
+            _ => copy(root, blank, &lock)?,
+        }
     }
 
     // The hidden tests.
@@ -285,6 +363,7 @@ pub fn blank_crate(
             source: t.source,
         })
         .collect();
+    let doctest_file_for_hidden = doctest_file.clone();
     hidden_tests.extend(
         converted
             .iter()
@@ -297,10 +376,32 @@ pub fn blank_crate(
                 source: text.clone(),
             }),
     );
+    if let Some(map) = &renames {
+        for test in &mut hidden_tests {
+            let to = if test.group == TestGroup::Doctest {
+                doctest_file_for_hidden.clone()
+            } else {
+                map.file(&test.file)
+            };
+            test.source = rename_source(
+                &test.source,
+                map,
+                &FileMove {
+                    from: &test.file,
+                    to: &to,
+                },
+            );
+            test.file = to;
+            for segment in &mut test.module {
+                *segment = map.ident(segment).to_owned();
+            }
+        }
+    }
     let manifest = HiddenManifest {
         schema_version: HIDDEN_SCHEMA_VERSION,
         seed: options.seed,
         hidden_ratio: options.hidden_ratio,
+        obfuscated: renames.is_some(),
         tests: hidden_tests,
     };
     let json = serde_json::to_string_pretty(&manifest).map_err(|e| ExtractError::Manifest {
@@ -314,6 +415,7 @@ pub fn blank_crate(
         changes: plan.changes,
         tests,
         unconverted_doctests,
+        renames,
     })
 }
 
@@ -516,6 +618,148 @@ fn read_manifest(root: &Path, path: &Path) -> Result<toml::Table, ExtractError> 
         })
 }
 
+/// The library's name in Rust paths: `[lib] name`, or the package name with `-` as `_`.
+fn lib_name(manifest: &toml::Table) -> Option<String> {
+    manifest
+        .get("lib")
+        .and_then(|lib| lib.get("name"))
+        .and_then(toml::Value::as_str)
+        .or_else(|| package(manifest)?.get("name")?.as_str())
+        .map(|n| n.replace('-', "_"))
+}
+
+/// The names the dependencies are known by in code, from every dependency table.
+fn dependency_names(manifest: &toml::Table) -> BTreeSet<String> {
+    let tables = ["dependencies", "dev-dependencies", "build-dependencies"];
+    let mut names = BTreeSet::new();
+    let mut add = |table: &toml::Table| {
+        for key in tables {
+            if let Some(toml::Value::Table(deps)) = table.get(key) {
+                for (name, spec) in deps {
+                    names.insert(name.replace('-', "_"));
+                    if let Some(package) = spec.get("package").and_then(toml::Value::as_str) {
+                        names.insert(package.replace('-', "_"));
+                    }
+                }
+            }
+        }
+    };
+    add(manifest);
+    if let Some(toml::Value::Table(targets)) = manifest.get("target") {
+        for target in targets.values() {
+            if let toml::Value::Table(target) = target {
+                add(target);
+            }
+        }
+    }
+    names
+}
+
+/// The manifest of an obfuscated crate: the new name for the package and the library, the new
+/// paths of the library root and the test targets, and nothing that describes the crate.
+fn obfuscate_manifest(manifest: &mut toml::Table, map: &RenameMap) {
+    if let Some(toml::Value::Table(package)) = manifest.get_mut("package") {
+        package.insert(
+            "name".to_owned(),
+            toml::Value::String(map.new_crate_name.clone()),
+        );
+        package.insert(
+            "version".to_owned(),
+            toml::Value::String(NEW_VERSION.to_owned()),
+        );
+        for key in
+            PROSE_KEYS
+                .iter()
+                .chain(&["authors", "metadata", "include", "exclude", "default-run"])
+        {
+            package.remove(*key);
+        }
+    }
+    if let Some(toml::Value::Table(lib)) = manifest.get_mut("lib") {
+        if lib.contains_key("name") {
+            lib.insert(
+                "name".to_owned(),
+                toml::Value::String(map.new_crate_name.clone()),
+            );
+        }
+        if let Some(toml::Value::String(path)) = lib.get_mut("path") {
+            *path = map
+                .file(Path::new(path))
+                .to_string_lossy()
+                .replace('\\', "/");
+        }
+    }
+    if let Some(toml::Value::Array(targets)) = manifest.get_mut("test") {
+        for target in targets {
+            let toml::Value::Table(target) = target else {
+                continue;
+            };
+            let name = target.get("name").and_then(toml::Value::as_str);
+            let path = match (target.get("path").and_then(toml::Value::as_str), name) {
+                (Some(path), _) => PathBuf::from(path),
+                (None, Some(name)) => {
+                    let file = PathBuf::from(format!("tests/{name}.rs"));
+                    if map.files.contains_key(&file) {
+                        file
+                    } else {
+                        PathBuf::from(format!("tests/{name}/main.rs"))
+                    }
+                }
+                (None, None) => continue,
+            };
+            let Some(new) = map.files.get(&path) else {
+                continue;
+            };
+            let new_name = if new.file_name().is_some_and(|f| f == "main.rs") {
+                new.parent().and_then(Path::file_name)
+            } else {
+                new.file_stem()
+            };
+            if let Some(new_name) = new_name {
+                target.insert(
+                    "name".to_owned(),
+                    toml::Value::String(new_name.to_string_lossy().into_owned()),
+                );
+            }
+            target.insert(
+                "path".to_owned(),
+                toml::Value::String(new.to_string_lossy().replace('\\', "/")),
+            );
+        }
+    }
+}
+
+/// `Cargo.lock` with the root package (named `name`, with no `source`) renamed and its version
+/// reset. The text is edited, not reprinted, so the lockfile keeps Cargo's layout.
+fn rename_lock_package(text: &str, name: &str) -> String {
+    let old = format!("name = \"{name}\"\n");
+    let new = format!("name = \"{NEW_CRATE_NAME}\"\n");
+    text.split_inclusive("[[package]]")
+        .map(|block| {
+            if !block.contains(&old) || block.contains("\nsource = ") {
+                return block.to_owned();
+            }
+            block
+                .split_inclusive('\n')
+                .map(|line| {
+                    if line == old {
+                        new.clone()
+                    } else if line.starts_with("version = ") {
+                        format!("version = \"{NEW_VERSION}\"\n")
+                    } else {
+                        line.to_owned()
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn read_text(root: &Path, path: &Path) -> Result<String, ExtractError> {
+    let full = root.join(path);
+    fs::read_to_string(&full).map_err(|source| ExtractError::Io { path: full, source })
+}
+
 /// What the converted doctests need at the top of their file. In edition 2015 the library is only
 /// in scope through `extern crate`, which rustdoc adds to each doctest.
 fn doctest_prelude(manifest: &toml::Table) -> String {
@@ -527,12 +771,8 @@ fn doctest_prelude(manifest: &toml::Table) -> String {
     if !is_2015 {
         return String::new();
     }
-    let name = manifest
-        .get("lib")
-        .and_then(|lib| lib.get("name"))
-        .and_then(toml::Value::as_str)
-        .or_else(|| package(manifest)?.get("name")?.as_str());
-    name.map(|n| format!("extern crate {};\n", n.replace('-', "_")))
+    lib_name(manifest)
+        .map(|n| format!("extern crate {n};\n"))
         .unwrap_or_default()
 }
 
@@ -702,6 +942,21 @@ name = "it"
             "extern crate b;\n"
         );
         assert_eq!(prelude("[package]\nname = \"a\"\nedition = \"2018\""), "");
+    }
+
+    #[test]
+    fn the_lockfile_renames_the_root_package_only() {
+        let lock = "version = 4\n\n[[package]]\nname = \"demo\"\nversion = \"1.2.3\"\ndependencies = [\n \"dep\",\n]\n\n[[package]]\nname = \"demo\"\nversion = \"0.9.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+        let out = rename_lock_package(lock, "demo");
+        assert!(
+            out.contains("name = \"target_crate\"\nversion = \"0.0.0\"\ndependencies"),
+            "{out}"
+        );
+        assert!(
+            out.contains("name = \"demo\"\nversion = \"0.9.0\"\nsource"),
+            "{out}"
+        );
+        assert!(out.starts_with("version = 4\n"), "{out}");
     }
 
     #[test]

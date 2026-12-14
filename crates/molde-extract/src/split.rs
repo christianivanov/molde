@@ -222,6 +222,10 @@ pub struct HiddenManifest {
     pub schema_version: u32,
     pub seed: u64,
     pub hidden_ratio: f64,
+    /// Whether the crate was obfuscated. If so, each test's file, module and source use the new
+    /// names, as in the blank crate; its id keeps the original ones.
+    #[serde(default)]
+    pub obfuscated: bool,
     pub tests: Vec<HiddenTest>,
 }
 

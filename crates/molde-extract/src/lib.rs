@@ -1,7 +1,8 @@
 //! Builds the blank crate: selects target functions, blanks bodies, splits tests, obfuscates (SPEC.md §5.1).
 //!
-//! So far: loading a target crate ([`CrateSource`]), selecting its target functions with their
-//! eligibility ([`select`]), and writing the blank crate and the hidden tests ([`blank_crate`]).
+//! Loads a target crate ([`CrateSource`]), selects its target functions with their eligibility
+//! ([`select`]), and writes the blank crate and the hidden tests ([`blank_crate`]), obfuscated on
+//! request ([`RenameMap`]).
 
 use std::path::PathBuf;
 
@@ -11,6 +12,7 @@ mod doctest;
 mod eligibility;
 mod glob;
 mod index;
+mod obfuscate;
 mod output;
 mod rewrite;
 mod select;
@@ -20,6 +22,7 @@ mod split;
 pub use blank::{BlankReason, FnAction, FnChange};
 pub use eligibility::{ProblemKind, TypeProblem};
 pub use glob::{FnFilter, PathGlob};
+pub use obfuscate::{NEW_CRATE_NAME, RenameMap};
 pub use output::{BlankCrate, BlankOptions, HIDDEN_MANIFEST, blank_crate, doctests_as_tests};
 pub use select::{Eligibility, Site, SkipReason, Target, TargetKind, select};
 pub use source::{CrateSource, ModuleSource};

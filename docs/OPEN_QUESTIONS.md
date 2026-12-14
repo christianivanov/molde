@@ -272,6 +272,48 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   as a test, as in rustdoc). In the last one (regex-syntax) the native doctests fail too, because the test copy lacks
   the `std` feature. Every blank crate that builds with its tests offline still builds at L0, L1 and L2.
 
+### Choices made in T1.4 where the spec was silent — §5.1.6, §8
+
+- **Renaming by name.** Every identifier the crate defines (modules, types, traits, variants, fields, functions,
+  methods, consts, statics, `macro_rules!` names), in the library, its tests and its doctests, is renamed wherever
+  that name appears, macro bodies included. The new names say only what kind of item it was: `mod_1`, `Type1`,
+  `Trait1`, `Variant1`, `field_1`, `fn_1`, `CONST_1`, `macro_1`. They are numbered in the order the definitions are
+  found, skipping any name already in use. Locals, parameters, generics and lifetimes keep their names.
+- **What keeps its name.** Without name resolution, a name is safe to change only if no use of it can refer to
+  something outside the crate. So these names are never renamed: every name std, core or alloc defines (about 3,400,
+  generated from the toolchain's docs by `scripts/std-names.sh`, without arch intrinsics and SIMD); dependency
+  names; names after a path that starts outside the crate (`serde::de::Visitor`, `T::make`, `<T as Tr>::f`) or inside
+  a `use dep::{...}` group; the items of impls of traits the crate does not define; every word of every string
+  literal other than docs; keywords, macro fragment specifiers and `cfg` names. The string rule keeps behavior:
+  `Debug` output, serde field names and inline format arguments (`"{x}"`) turn names into text. The price is that
+  common names stay (`ParseError`, `Empty`, `parse`, `new`, `error`), and so do the names a crate's messages use.
+- **The crate** is renamed `target_crate` where its name is a path's first segment, or follows `extern crate` or
+  `use`. `Cargo.toml` gets that name and version `0.0.0`, and loses the crate's prose at every level (`description`,
+  `repository`, ...), with `authors`, `metadata`, `include`, `exclude` and `default-run`. The root package in
+  `Cargo.lock` changes the same way. Crate-level `#![doc(...)]` goes (`html_root_url` names the crate).
+- **Files.** Module files move to the standard layout under their new names (a `mod.rs` stays one), and `#[path]`
+  goes. Integration test targets become `tests/test1.rs`, `tests/test2/main.rs`, ..., and `[[test]]` entries follow.
+  Data files keep their paths; `include!`, `include_str!` and `include_bytes!` of a literal path are rewritten to
+  reach the same file from the new place.
+- **Docs and README** (L1, L2) are rewritten word by word with the same map, so intra-doc links still match. The
+  prose still says what the crate does: obfuscation hides names, not the domain. It is meant for L0, as in the
+  benchmark (T7.2).
+- **The rename map** (`RenameMap`: crate name, identifiers, moved files) is returned with the blank crate, for
+  `extract.json` in the run directory; it never goes in `blank/`. Targets, changes and test ids keep the original
+  names; `RenameMap::path` translates them. In `hidden_tests/manifest.json`, `obfuscated` is set and each hidden
+  test's file, module and source use the new names, so T4.1 can put them in a rebuild as they are.
+- **`obfuscate = "auto"`** counts as off in `extract` itself. Deciding it needs to know whether the crate is the
+  user's own and what the memorization probe (§8) found, which belongs to the command that runs the extraction.
+- **Known gaps.** A name the crate defines that a dependency also uses through method or field syntax
+  (`x.name()` on a dependency's type) would be renamed at that call too; nothing in std can cause this, and none of
+  the crates checked hit it. Names inside `stringify!` and `env!("CARGO_PKG_NAME")` change their text. Items that
+  macros generate are not seen as definitions, so they keep their names.
+- **Checked on real crates.** The 20 crates whose blank crates build offline with their tests (T1.3) also build
+  obfuscated at L0, L1 and L2, tests included. With no function selected (only trait impls blanked), 19 of them pass
+  and fail the same number of tests with and without obfuscation. In the last, data-encoding, the doctest binary
+  aborts in both (a blanked `Drop` panics while unwinding), and how many tests ran before the abort depends on their
+  order, which the new names change.
+
 ### License — §16
 
 `LICENSE` in the repository is Apache-2.0, and the crates declare `license = "Apache-2.0"`. Changing to AGPL-3.0 later
