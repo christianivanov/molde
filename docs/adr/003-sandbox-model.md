@@ -75,6 +75,21 @@ toolchain version are recorded in `run.json`. Dependencies are vendored on the h
 network, outside any sandbox) and mounted read-only, with a Cargo config that replaces crates.io with the vendor
 directory.
 
+### Amended in T2.1
+
+Implementing the `docker` backend refined three points (details in
+[OPEN_QUESTIONS](../OPEN_QUESTIONS.md), "Choices made in T2.1"):
+
+- **No bind mounts at all.** The workspace is copied in and out as a tar stream (`docker cp`), and the vendored
+  dependencies live in a Docker volume mounted read-only. Bind mounts depend on which host directories the Docker
+  VM shares on macOS, and they are slow to build on.
+- **Writable, but private:** besides the workspace, each container has its own `/target` and `CARGO_HOME`
+  (anonymous volumes, removed with the container). Keeping build output out of the workspace means that exporting a
+  rebuild never copies `target/`.
+- **Deadlines.** Each command gets `timeout(1)` inside the container, with `docker kill` from the host as a backstop.
+  The sandbox's wall-clock budget bounds every command, and the container restarts after each one, so no process
+  outlives the command that started it.
+
 ### Backends
 
 - **`docker`** (default, Linux and macOS): as above.

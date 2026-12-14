@@ -314,6 +314,52 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   aborts in both (a blanked `Drop` panics while unwinding), and how many tests ran before the abort depends on their
   order, which the new names change.
 
+### Choices made in T2.1 where the spec was silent — §5.2, ADR-003
+
+- **Nothing from the host is mounted.** Files enter and leave a sandbox as tar streams through `docker cp`: the
+  blank crate in, the workspace out. A sandbox therefore holds exactly what molde copied into it, and it works
+  the same with any Docker host. Bind mounts would not: Docker Desktop and colima run containers in a VM that sees
+  only some host directories (colima: the home directory, not `$TMPDIR`), and building on such a mount is slow.
+  Anonymous volumes hold the workspace (`/work`), the build output (`/target`) and `CARGO_HOME`. Each container
+  has its own, and they are removed with it.
+- **The image** is `rust:<host version>-slim` plus a user `molde` (uid 1000) and those directories, built once per
+  Rust version and tagged with a hash of its Dockerfile. Its base's registry digest is available for `run.json`.
+  `cargo` runs with `CARGO_TARGET_DIR=/target`, so the workspace stays sources only and the export never copies
+  build output.
+- **Vendored dependencies** are made by `cargo vendor` on the host, into a directory the caller chooses, and then
+  copied into a named Docker volume that every sandbox of a run mounts read-only at `/vendor`. The configuration
+  `cargo vendor` prints is rewritten to point there, with `net.offline = true`, and placed in `CARGO_HOME`.
+  `cargo vendor` writes a `Cargo.lock` into the crate if it has none, so it runs before the first copy. A path
+  dependency outside the crate is not vendored and does not build in a sandbox.
+- **Limits.** Defaults: 2 CPUs, 4 GiB of memory without swap, 512 processes, a 512 MiB `/tmp` in memory, the last
+  1 MiB of each command's stdout and stderr, and 256 MiB out of the workspace. A process that goes over the memory
+  limit is killed (exit code 137) and the sandbox goes on.
+- **Timeouts.** Each command has its own timeout (`timeout(1)` inside the container, with a host-side backstop that
+  stops the container 10 s later), and the sandbox has a wall-clock budget (`rebuild.max_wall_secs`). A command
+  never runs past the budget. When the budget runs out the container is stopped and every later command returns
+  `Expired`; files can still be read and exported. The per-iteration `cargo test` timeout has no key in `molde.toml`
+  yet; the agents (T2.2–T2.4) choose it.
+- **No process outlives its command.** A fork bomb or a `setsid` daemon would survive a timeout, keep the process
+  limit full and run alongside the next command. So the container restarts after every command (about 0.3 s):
+  files in `/work`, `/target` and `CARGO_HOME` persist, `/tmp` and processes do not.
+- **What comes out** was written by an agent. Only regular files and directories are unpacked, never over an
+  existing file, and only inside the destination; links are skipped and reported.
+- **The tests that prove it** (`crates/molde-sandbox/tests/docker.rs`) need a running Docker daemon and pull the
+  image once, so they are `#[ignore]`d in `cargo test` and run in their own CI job with `-- --ignored`. They check
+  from inside a sandbox: an unprivileged user without capabilities, a read-only root and toolchain, only the
+  loopback interface and no route out, no host environment variable, vendored builds that work offline while an
+  unvendored dependency fails; that neither the hidden tests' names, nor lines removed from the original source,
+  nor a sentinel file in `hidden_tests/` appear anywhere in the container's filesystem; that a hang, a fork bomb, a
+  detached process and a memory hog are contained; that the wall-clock budget stops the sandbox; that two
+  sandboxes share neither files nor build output; and that links are not followed out on export.
+- **Not in T2.1.** The rebuild sandbox for `ClaudeCodeAgent`, with an egress proxy, is part of T2.3. The `bwrap`
+  and `none` backends are not built yet; `none` is needed only where Docker is not, and `MockAgent` (T2.2) can run
+  with it.
+- **Checked on real crates.** Each of the 26 blank crates of T1.3 had its dependencies vendored and its tests
+  compiled (`cargo test --no-run`) in a sandbox. The same 20 crates as on the host build, with up to 9 vendored
+  packages each. The other 6 fail in the sandbox exactly as on the host: their published packages lack
+  dev-dependencies their tests use, or need the `std` feature.
+
 ### License — §16
 
 `LICENSE` in the repository is Apache-2.0, and the crates declare `license = "Apache-2.0"`. Changing to AGPL-3.0 later

@@ -47,3 +47,13 @@ jobs:
           for manifest in fixtures/*/Cargo.toml; do
             cargo test --manifest-path "$manifest"
           done
+
+  sandbox:
+    name: sandbox (docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # These tests need a Docker daemon and pull the `rust` image, so `cargo test` skips them.
+      - run: cargo test -p molde-sandbox --locked -- --ignored
