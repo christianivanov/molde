@@ -25,3 +25,6 @@ rustc-ice-*.txt
 
 # molde run artifacts
 .molde/
+
+# Fixture crates have no dependencies; their lockfiles are noise.
+/fixtures/*/Cargo.lock

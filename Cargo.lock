@@ -247,6 +247,14 @@ version = "0.1.0-dev"
 [[package]]
 name = "molde-extract"
 version = "0.1.0-dev"
+dependencies = [
+ "molde-core",
+ "proc-macro2",
+ "quote",
+ "syn",
+ "thiserror",
+ "toml",
+]
 
 [[package]]
 name = "molde-propose"
