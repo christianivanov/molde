@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use syn::{Expr, ExprLit, Item, Lit, Meta};
 
 use crate::ExtractError;
-use crate::attrs::is_cfg_test;
+use crate::attrs::{cfg_predicates, is_cfg_test};
 
 /// The library root used when `Cargo.toml` has no `[lib] path`.
 const DEFAULT_LIB_ROOT: &str = "src/lib.rs";
@@ -27,6 +27,9 @@ pub struct ModuleSource {
     pub is_pub: bool,
     /// Whether the module only exists in test builds (`#[cfg(test)]`, here or in an ancestor).
     pub cfg_test: bool,
+    /// The `#[cfg(...)]` predicates on the module's declaration and its ancestors', as token
+    /// text, outermost first. The module exists when they all hold.
+    pub cfg: Vec<String>,
     /// Index of the parent module in [`CrateSource::modules`]; `None` for the crate root.
     pub parent: Option<usize>,
     /// The module's own items. Submodules appear here as `mod` items, and also as modules of
@@ -79,6 +82,7 @@ impl CrateSource {
             inline: false,
             is_pub: true,
             cfg_test: false,
+            cfg: Vec::new(),
             parent: None,
             items,
         })?;
@@ -173,6 +177,7 @@ struct Module {
     inline: bool,
     is_pub: bool,
     cfg_test: bool,
+    cfg: Vec<String>,
     parent: Option<usize>,
     items: Vec<Item>,
 }
@@ -198,6 +203,7 @@ impl Loader<'_> {
             file: module.file.clone(),
             is_pub: module.is_pub,
             cfg_test: module.cfg_test,
+            cfg: module.cfg.clone(),
             parent: module.parent,
             items,
         });
@@ -207,6 +213,8 @@ impl Loader<'_> {
             path.push(name.clone());
             let is_pub = matches!(child.vis, syn::Visibility::Public(_));
             let cfg_test = module.cfg_test || is_cfg_test(&child.attrs);
+            let mut cfg = module.cfg.clone();
+            cfg.extend(cfg_predicates(&child.attrs));
             let inline = child.content.is_some();
             let (file, child_dir, items) = match child.content {
                 // An inline module: its items are here, its file children are one level down.
@@ -231,6 +239,7 @@ impl Loader<'_> {
                 inline,
                 is_pub,
                 cfg_test,
+                cfg,
                 parent: Some(index),
                 items,
             })?;

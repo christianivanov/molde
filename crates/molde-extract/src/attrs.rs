@@ -10,6 +10,17 @@ pub(crate) fn is_cfg_test(attrs: &[Attribute]) -> bool {
     })
 }
 
+/// The predicates of the `#[cfg(...)]` attributes, as token text.
+pub(crate) fn cfg_predicates(attrs: &[Attribute]) -> Vec<String> {
+    attrs
+        .iter()
+        .filter_map(|attr| match &attr.meta {
+            Meta::List(list) if list.path.is_ident("cfg") => Some(list.tokens.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// `#[test]`, or `#[cfg(test)]`: the item is not part of the library.
 pub(crate) fn is_test_only(attrs: &[Attribute]) -> bool {
     is_cfg_test(attrs) || attrs.iter().any(|attr| attr.path().is_ident("test"))

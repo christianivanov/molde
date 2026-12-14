@@ -1,12 +1,13 @@
 //! Builds the blank crate: selects target functions, blanks bodies, splits tests, obfuscates (SPEC.md §5.1).
 //!
 //! So far: loading a target crate ([`CrateSource`]), selecting its target functions with their
-//! eligibility ([`select`]), and writing the blank crate ([`blank_crate`]).
+//! eligibility ([`select`]), and writing the blank crate and the hidden tests ([`blank_crate`]).
 
 use std::path::PathBuf;
 
 mod attrs;
 mod blank;
+mod doctest;
 mod eligibility;
 mod glob;
 mod index;
@@ -14,13 +15,15 @@ mod output;
 mod rewrite;
 mod select;
 mod source;
+mod split;
 
 pub use blank::{BlankReason, FnAction, FnChange};
 pub use eligibility::{ProblemKind, TypeProblem};
 pub use glob::{FnFilter, PathGlob};
-pub use output::{BlankCrate, BlankOptions, blank_crate};
+pub use output::{BlankCrate, BlankOptions, HIDDEN_MANIFEST, blank_crate, doctests_as_tests};
 pub use select::{Eligibility, Site, SkipReason, Target, TargetKind, select};
 pub use source::{CrateSource, ModuleSource};
+pub use split::{HIDDEN_SCHEMA_VERSION, HiddenManifest, HiddenTest, TestCase, TestGroup};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExtractError {

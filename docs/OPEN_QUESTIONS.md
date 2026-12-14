@@ -207,8 +207,8 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   implementation, not interface). Methods with `self` are not targets in v0.1 and keep their bodies (see Q16).
 - **Bodies that stay, so the blank crate compiles.** A function whose return type contains `impl Trait` (`todo!()` has
   type `!`, which does not implement `Iterator` and most traits). A `const fn` used where code runs at compile time:
-  consts, statics, `const` blocks, array lengths, enum discriminants, const generic arguments, in the library or in
-  tests. `extract` reports both (`KeptImplTrait`, `KeptConstEval`).
+  consts, statics, `const` blocks, array lengths, enum discriminants, const generic arguments, in the library, its
+  unit tests, its integration tests or its doctests (added in T1.3). `extract` reports both (`KeptImplTrait`, `KeptConstEval`).
 - **Helpers.** Any function that is not `pub` is a helper. One that code we keep uses is kept. One that only blanked
   code used is deleted, together with the `use` lines that imported it through the crate's own paths. "Uses" is
   decided by name, over-approximated: identifiers anywhere in the kept code, macro bodies included, plus words
@@ -216,8 +216,7 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
 - **Docs by level.** L0: none. L1 and L2: docs on items declared `pub` (whatever their module, since re-exports make
   them public API), on the fields and variants of public types, on the items of public traits and trait impls, and the
   inner docs of `pub` modules. Test code never keeps docs. `#[doc = include_str!(...)]` and other non-literal docs are
-  dropped at every level. Doctests live in docs, so at L0 they are gone; T1.3 decides how visible doctests reach the
-  agent.
+  dropped at every level. Doctests leave the docs at every level and become tests (T1.3, below).
 - **Lint attributes.** Crate-level `#![deny]`, `#![forbid]` and `#![warn]` (also behind `cfg_attr`) are removed, and so is
   `[lints]` in `Cargo.toml`: blank bodies leave unused arguments, and stripped docs would trip `missing_docs`.
 - **What goes in `blank/`.** `Cargo.toml` (rewritten), `Cargo.lock`, the library's module files, non-Rust data files
@@ -231,6 +230,47 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
 - **Checked on real crates.** Besides the fixtures, 26 crates from the local cargo registry (semver, regex-syntax,
   memchr, num-traits, roxmltree, either, bitflags, ...): every one whose original builds offline also builds blanked,
   tests included wherever the original's tests build offline.
+
+### Choices made in T1.3 where the spec was silent — §5.1.5, §5.1.4
+
+- **Doctests become tests at every level.** Each doctest becomes a `#[test]` function in
+  `tests/molde_doctests.rs`, wrapped the way rustdoc wraps it: code with `fn main` calls it (a `main` returning
+  `Result` must return `Ok`), code ending in `Ok(())` runs in a function returning `Result` so `?` works,
+  `should_panic` blocks get `#[should_panic]`, and `no_run` blocks are compiled but not run. The code blocks then
+  leave the docs at L1 and L2 too, so the visible tests are the same at every level and comparing levels measures the
+  prose alone (H3). If the file name is taken, `molde_doctests_2.rs` and so on. When the package sets
+  `autotests = false` (every crate published on crates.io does), the file is registered as a `[[test]]` target.
+- **What counts as a doctest** follows rustdoc: fenced blocks (```` ``` ```` or `~~~`) whose info string is empty or
+  only `rust` plus rustdoc attributes. `ignore`, `compile_fail`, `test_harness` and other languages stay in the docs.
+  Hidden lines (`# `) are unhidden, and the common indentation is removed the way rustdoc removes it. Docs behind
+  `cfg_attr(predicate, doc = "...")` count, except under `not(...)`: crates write a block's opening fence as
+  `cfg_attr(feature = "x", doc = "```")` with a `not(feature = "x")` twin that marks it `ignore`, and molde follows the
+  side where the feature is on. Not looked at: indented code blocks, docs inside function bodies, and non-literal docs
+  such as `#[doc = include_str!("../README.md")]`, which are dropped (T1.2), so README doctests are lost.
+- **`cfg`.** A converted doctest carries the `#[cfg]` of its item, of the items and modules around it, and of the
+  `cfg_attr` docs its block came from. Rustdoc only tests the docs of items that are compiled in, and an integration
+  test sees the same features, so the test exists exactly when rustdoc would have run it.
+- **Edition 2015.** The test file starts with `extern crate <lib>;`, which rustdoc adds to each doctest.
+- **What is not converted.** A doctest whose wrapped code does not parse is left out of the split and reported as
+  `unconverted_doctests`. Converted doctests are compiled together, so one that does not compile against the original
+  breaks the whole file; checking the original against its own tests is the baseline's job.
+- **Which tests.** Unit tests: functions with `#[test]`, `#[test_case]`, `#[rstest]` or `#[quickcheck]` (also with a
+  path of at most two segments, such as `tokio::test`) anywhere in the library. Item macros whose tokens contain
+  `#[test]` (`proptest!`) count as one test each, with ids like `crate::tests::proptest!#0`. Integration tests: the
+  same, in every `.rs` file under `tests/`. Test ids are `crate::module::name` for unit tests,
+  `tests/file.rs::module::name` for integration tests and `crate::item#n` for doctests.
+- **The split.** It is done per group (unit, integration, doctest), so each group keeps its share. In a group of `n`,
+  `round(hidden_ratio * n)` tests are hidden, but at least one stays visible. The tests are ranked by
+  SplitMix64(`seed` XOR FNV-1a(`group:id`)) and the lowest ranks are hidden. The ranking of a test depends only on
+  its own id, so adding a test rarely moves others between sides.
+- **Hidden tests** are removed from their files in `blank/` (and hidden doctests never reach
+  `tests/molde_doctests.rs`). `hidden_tests/manifest.json` records the seed, the ratio and, for each hidden test, its
+  id, group, file, module and source text (`schema_version` 1). The tests that run the hidden tests against a rebuild
+  (T4.1) will be generated from it.
+- **Checked on real crates.** For 26 crates from the local cargo registry, the converted doctests were run against the
+  original crate next to `cargo test --doc`: in 25 the same doctests pass (a `no_run` block is compiled but not counted
+  as a test, as in rustdoc). In the last one (regex-syntax) the native doctests fail too, because the test copy lacks
+  the `std` feature. Every blank crate that builds with its tests offline still builds at L0, L1 and L2.
 
 ### License — §16
 

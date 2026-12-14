@@ -114,7 +114,9 @@ struct FnInfo {
     const_uses: BTreeSet<String>,
 }
 
-pub(crate) fn plan(source: &CrateSource, targets: &[Target]) -> Plan {
+/// Plans what happens to each function of `source`. `tests` is the test code outside the library
+/// (integration tests, converted doctests): it can use helpers' names and evaluate `const fn`s.
+pub(crate) fn plan(source: &CrateSource, targets: &[Target], tests: &[&syn::File]) -> Plan {
     let target_keys: BTreeMap<FnKey, String> = targets
         .iter()
         .map(|t| ((t.file.clone(), t.line, t.column), t.path.clone()))
@@ -130,6 +132,11 @@ pub(crate) fn plan(source: &CrateSource, targets: &[Target]) -> Plan {
         let base = module.path_string();
         for item in &module.items {
             collector.item(&base, &module.file, item, module.cfg_test);
+        }
+    }
+    for file in tests {
+        for item in &file.items {
+            collector.item("", std::path::Path::new(""), item, true);
         }
     }
     let Collector {
@@ -499,7 +506,7 @@ mod tests {
     fn changes(lib: &str) -> Vec<(String, FnAction)> {
         let source = CrateSource::from_files([("src/lib.rs", lib)]).unwrap();
         let targets = select(&source, &FnFilter::all());
-        plan(&source, &targets)
+        plan(&source, &targets, &[])
             .changes
             .into_iter()
             .map(|c| (c.path, c.action))
@@ -639,6 +646,36 @@ mod tests {
     }
 
     #[test]
+    fn compile_time_uses_outside_the_library_count() {
+        let lib = "
+            pub const fn make(x: u8) -> u8 { x }
+            pub const fn runtime_only(x: u8) -> u8 { x }
+        ";
+        let source = CrateSource::from_files([("src/lib.rs", lib)]).unwrap();
+        let targets = select(&source, &FnFilter::all());
+        let outside: syn::File = syn::parse_quote! {
+            #[test]
+            fn doctest() {
+                const M: u8 = demo::make(1);
+                assert_eq!(demo::runtime_only(M), 1);
+            }
+        };
+        let plan = plan(&source, &targets, &[&outside]);
+        let actions: Vec<(&str, FnAction)> = plan
+            .changes
+            .iter()
+            .map(|c| (c.path.as_str(), c.action))
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                ("crate::make", FnAction::KeptConstEval),
+                ("crate::runtime_only", TARGET)
+            ]
+        );
+    }
+
+    #[test]
     fn names_in_macros_and_attribute_strings_count_as_uses() {
         let lib = "
             macro_rules! call { () => { from_macro() } }
@@ -667,7 +704,7 @@ mod tests {
         .unwrap();
         let filter = FnFilter::new(&["crate::**"], &["crate::b"]).unwrap();
         let targets = select(&source, &filter);
-        let plan = plan(&source, &targets);
+        let plan = plan(&source, &targets, &[]);
         let paths: Vec<&str> = plan.changes.iter().map(|c| c.path.as_str()).collect();
         assert_eq!(paths, ["crate::a"]);
     }
@@ -680,7 +717,7 @@ mod tests {
         )])
         .unwrap();
         let filter = FnFilter::new(&["crate::t"], &[] as &[&str]).unwrap();
-        let plan = plan(&source, &select(&source, &filter));
+        let plan = plan(&source, &select(&source, &filter), &[]);
         assert_eq!(plan.deleted_names, BTreeSet::from(["gone".to_owned()]));
     }
 }

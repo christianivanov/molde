@@ -8,8 +8,12 @@
 //! and variants of public types, the items of public traits and of trait impls, and the inner docs
 //! of public modules. Test code never counts as public. A `doc`
 //! attribute that is not a string literal (`#[doc = include_str!("../README.md")]`) is dropped at
-//! every level, since the file it reads may not be in the blank crate.
+//! every level, since the file it reads may not be in the blank crate. Kept docs lose their
+//! doctests, which reach the agent as ordinary tests instead (see [`crate::doctest`]).
+//!
+//! Hidden tests (SPEC §5.1.5) are removed here too.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use molde_core::config::Blindness;
@@ -20,8 +24,10 @@ use syn::{
 };
 
 use crate::attrs::item_is_test_only;
-use crate::blank::{FnAction, Plan, fn_key};
+use crate::blank::{FnAction, FnKey, Plan, fn_key};
+use crate::doctest::{cfg_attr_doc, is_cfg_attr_doc, strip_doctests};
 use crate::index::is_pub;
+use crate::split::item_key;
 
 /// How a file relates to the crate.
 #[derive(Debug, Clone, Copy)]
@@ -35,12 +41,14 @@ pub(crate) struct FileRole {
     pub test: bool,
 }
 
-/// Applies `plan` (if any) to `file` and strips its docs for `level`.
+/// Applies `plan` (if any) to `file`, removes the tests in `removed` and strips its docs for
+/// `level`.
 pub(crate) fn rewrite_file(
     file: &mut File,
     path: &Path,
     role: FileRole,
     plan: Option<&Plan>,
+    removed: &BTreeSet<FnKey>,
     level: Blindness,
 ) {
     if role.lib_root {
@@ -51,6 +59,7 @@ pub(crate) fn rewrite_file(
     let mut rewriter = Rewriter {
         path,
         plan,
+        removed,
         level,
         stack: vec![Ctx {
             public: !role.test,
@@ -69,9 +78,14 @@ fn docs_visible(level: Blindness, public: bool) -> bool {
     public && level != Blindness::L0
 }
 
-/// Removes `doc` attributes, or only the non-literal ones if `keep` is set.
+/// Removes `doc` attributes, or if `keep` is set, only the non-literal ones and the doctests.
+/// Docs behind `cfg_attr` count as docs.
 fn strip_docs(attrs: &mut Vec<Attribute>, keep: bool) {
+    if keep {
+        strip_doctests(attrs);
+    }
     attrs.retain(|attr| match &attr.meta {
+        _ if is_cfg_attr_doc(attr) => keep && cfg_attr_doc(attr).is_some(),
         Meta::NameValue(nv) if nv.path.is_ident("doc") => {
             keep && matches!(
                 &nv.value,
@@ -113,6 +127,7 @@ struct Ctx {
 struct Rewriter<'a> {
     path: &'a Path,
     plan: Option<&'a Plan>,
+    removed: &'a BTreeSet<FnKey>,
     level: Blindness,
     stack: Vec<Ctx>,
 }
@@ -142,8 +157,11 @@ impl Rewriter<'_> {
         self.action(sig) == Some(FnAction::Deleted)
     }
 
-    /// Drops deleted functions and imports of them.
+    /// Drops deleted functions, imports of them, and removed tests.
     fn retain_items(&self, items: &mut Vec<Item>) {
+        items.retain(|item| {
+            item_key(self.path, item).is_none_or(|key| !self.removed.contains(&key))
+        });
         if let Some(plan) = self.plan {
             for item in items.iter_mut() {
                 if let Item::Use(u) = item
@@ -371,6 +389,8 @@ mod tests {
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, deny(rustdoc::all))]
 #![doc = include_str!("../README.md")]
+#![cfg_attr(feature = "std", doc = "Std docs.")]
+#![cfg_attr(docsrs, doc(cfg(feature = "std")))]
 
 // A plain comment.
 use crate::helpers::{fold, other};
@@ -434,14 +454,21 @@ mod tests {
     fn rewritten(level: Blindness) -> String {
         let source = CrateSource::from_files([("src/lib.rs", LIB)]).unwrap();
         let targets = select(&source, &FnFilter::all());
-        let plan = plan(&source, &targets);
+        let plan = plan(&source, &targets, &[]);
         let mut file = syn::parse_file(LIB).unwrap();
         let role = FileRole {
             lib_root: true,
             public: true,
             test: false,
         };
-        rewrite_file(&mut file, Path::new("src/lib.rs"), role, Some(&plan), level);
+        rewrite_file(
+            &mut file,
+            Path::new("src/lib.rs"),
+            role,
+            Some(&plan),
+            &BTreeSet::new(),
+            level,
+        );
         prettyplease::unparse(&file)
     }
 
@@ -497,7 +524,9 @@ mod tests {
     #[test]
     fn l1_keeps_docs_on_public_items_only() {
         let out = rewritten(Blindness::L1);
+        assert!(!out.contains("docsrs"), "{out}");
         for kept in [
+            "cfg_attr(feature = \"std\", doc = \"Std docs.\")",
             "//! Crate docs.",
             "/// Public docs.",
             "/// A public struct.",
@@ -525,7 +554,7 @@ mod tests {
     fn prune_keeps_other_crates_imports() {
         let source =
             CrateSource::from_files([("src/lib.rs", "pub fn t() {} fn fold() {}")]).unwrap();
-        let plan = plan(&source, &select(&source, &FnFilter::all()));
+        let plan = plan(&source, &select(&source, &FnFilter::all()), &[]);
         let mut tree: UseTree = syn::parse_str("itertools::fold").unwrap();
         assert!(!prune_use(&mut tree, None, &plan));
         let mut tree: UseTree = syn::parse_str("crate::fold").unwrap();
@@ -543,7 +572,7 @@ mod tests {
     fn deleted_associated_helpers_disappear() {
         let lib = "pub struct P; impl P { pub fn new() -> P { P::make() } fn make() -> P { P } }";
         let source = CrateSource::from_files([("src/lib.rs", lib)]).unwrap();
-        let plan = plan(&source, &select(&source, &FnFilter::all()));
+        let plan = plan(&source, &select(&source, &FnFilter::all()), &[]);
         let mut file = syn::parse_file(lib).unwrap();
         let role = FileRole {
             lib_root: true,
@@ -555,6 +584,7 @@ mod tests {
             Path::new("src/lib.rs"),
             role,
             Some(&plan),
+            &BTreeSet::new(),
             Blindness::L0,
         );
         let out = prettyplease::unparse(&file);
@@ -579,6 +609,7 @@ mod tests {
             Path::new("tests/t.rs"),
             role,
             None,
+            &BTreeSet::new(),
             Blindness::L2,
         );
         assert_eq!(

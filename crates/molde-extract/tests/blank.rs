@@ -1,5 +1,5 @@
-//! The blank crates of the fixtures (SPEC §5.1.3–4). Acceptance: `cargo check` passes on each, at
-//! every blindness level, tests included.
+//! The blank crates and hidden tests of the fixtures (SPEC §5.1.3–5). Acceptance: `cargo check`
+//! passes on each, at every blindness level, tests included.
 
 // Test helpers may panic: SPEC §15 only bans unwrap()/expect() in library code.
 #![allow(clippy::unwrap_used)]
@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use molde_core::config::Blindness;
-use molde_extract::{BlankCrate, BlankOptions, BlankReason, FnAction, FnFilter, blank_crate};
+use molde_extract::{
+    BlankCrate, BlankOptions, BlankReason, FnAction, FnFilter, HIDDEN_MANIFEST, HiddenManifest,
+    TestGroup, blank_crate, doctests_as_tests,
+};
 
 const FIXTURES: &[&str] = &["buggy", "dur", "overfit", "range", "slug", "stats", "tight"];
 const LEVELS: [Blindness; 3] = [Blindness::L0, Blindness::L1, Blindness::L2];
@@ -20,12 +23,22 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn blank(name: &str, level: Blindness, out: &Path) -> BlankCrate {
-    let options = BlankOptions {
+fn options(level: Blindness) -> BlankOptions {
+    BlankOptions {
         filter: FnFilter::all(),
         blindness: level,
-    };
-    blank_crate(&fixture(name), out, &options).unwrap()
+        hidden_ratio: 0.2,
+        seed: 42,
+    }
+}
+
+/// Blanks a fixture into `out`, with its hidden tests in `out`'s sibling `<out>.hidden`.
+fn blank(name: &str, level: Blindness, out: &Path) -> BlankCrate {
+    blank_crate(&fixture(name), out, &hidden_dir(out), &options(level)).unwrap()
+}
+
+fn hidden_dir(out: &Path) -> PathBuf {
+    out.with_extension("hidden")
 }
 
 fn read(dir: &Path, path: &str) -> String {
@@ -36,7 +49,7 @@ fn read(dir: &Path, path: &str) -> String {
 fn every_blank_fixture_passes_cargo_check_with_its_tests() {
     let work = tempfile::tempdir().unwrap();
     let target_dir = work.path().join("target");
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let cargo = cargo();
     for name in FIXTURES {
         for level in LEVELS {
             let out = work.path().join(format!("{name}-{level:?}"));
@@ -59,18 +72,16 @@ fn every_blank_fixture_passes_cargo_check_with_its_tests() {
 #[test]
 fn slug_is_blanked_and_its_helper_deleted() {
     let dir = tempfile::tempdir().unwrap();
-    let result = blank("slug", Blindness::L0, dir.path());
-    let lib = read(dir.path(), "src/lib.rs");
+    let out = dir.path().join("blank");
+    let result = blank("slug", Blindness::L0, &out);
+    let lib = read(&out, "src/lib.rs");
     assert!(
         lib.contains("pub fn slugify(input: &str) -> String {\n    todo!()\n}"),
         "{lib}"
     );
     assert!(!lib.contains("fold"), "{lib}");
     assert!(!lib.contains("//"), "no comments or docs at L0: {lib}");
-    assert!(
-        lib.contains("fn lowercases_and_joins_words()"),
-        "tests stay: {lib}"
-    );
+    assert!(lib.contains("#[test]"), "visible tests stay: {lib}");
     let changes: Vec<(&str, FnAction)> = result
         .changes
         .iter()
@@ -88,11 +99,12 @@ fn slug_is_blanked_and_its_helper_deleted() {
 #[test]
 fn dur_keeps_its_error_type_and_blanks_the_display_impl() {
     let dir = tempfile::tempdir().unwrap();
-    let result = blank("dur", Blindness::L0, dir.path());
-    let lib = read(dir.path(), "src/lib.rs");
+    let out = dir.path().join("blank");
+    let result = blank("dur", Blindness::L0, &out);
+    let lib = read(&out, "src/lib.rs");
     assert!(lib.contains("pub use error::ParseError;"), "{lib}");
     assert!(!lib.contains("unit_seconds"), "{lib}");
-    let error = read(dir.path(), "src/error.rs");
+    let error = read(&out, "src/error.rs");
     assert!(error.contains("UnknownUnit(char)"), "{error}");
     assert!(
         !error.contains("unknown unit"),
@@ -118,8 +130,9 @@ fn docs_follow_the_blindness_level() {
         (Blindness::L2, true),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        blank("stats", level, dir.path());
-        let lib = read(dir.path(), "src/lib.rs");
+        let out = dir.path().join("blank");
+        blank("stats", level, &out);
+        let lib = read(&out, "src/lib.rs");
         assert_eq!(
             lib.contains("/// The median of `values`"),
             docs,
@@ -139,8 +152,9 @@ fn docs_follow_the_blindness_level() {
 fn l1_keeps_docs_of_public_items_in_private_modules() {
     // `ParseError` is declared in the private module `error` and re-exported.
     let dir = tempfile::tempdir().unwrap();
-    blank("dur", Blindness::L1, dir.path());
-    let error = read(dir.path(), "src/error.rs");
+    let out = dir.path().join("blank");
+    blank("dur", Blindness::L1, &out);
+    let error = read(&out, "src/error.rs");
     assert!(
         error.contains("/// Why a duration could not be parsed."),
         "{error}"
@@ -151,8 +165,9 @@ fn l1_keeps_docs_of_public_items_in_private_modules() {
 #[test]
 fn the_manifest_is_standalone() {
     let dir = tempfile::tempdir().unwrap();
-    blank("range", Blindness::L0, dir.path());
-    let manifest: toml::Table = read(dir.path(), "Cargo.toml").parse().unwrap();
+    let out = dir.path().join("blank");
+    blank("range", Blindness::L0, &out);
+    let manifest: toml::Table = read(&out, "Cargo.toml").parse().unwrap();
     assert!(manifest.contains_key("workspace"));
     assert_eq!(manifest["package"]["name"].as_str(), Some("range"));
 }
@@ -160,10 +175,171 @@ fn the_manifest_is_standalone() {
 #[test]
 fn refuses_to_overwrite() {
     let dir = tempfile::tempdir().unwrap();
-    blank("range", Blindness::L0, dir.path());
-    let options = BlankOptions {
-        filter: FnFilter::all(),
-        blindness: Blindness::L0,
+    let out = dir.path().join("blank");
+    blank("range", Blindness::L0, &out);
+    let other = dir.path().join("other");
+    let err = blank_crate(&fixture("range"), &out, &other, &options(Blindness::L0));
+    assert!(err.is_err());
+    let err = blank_crate(
+        &fixture("range"),
+        &other,
+        &hidden_dir(&out),
+        &options(Blindness::L0),
+    );
+    assert!(err.is_err());
+}
+
+fn cargo() -> String {
+    std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned())
+}
+
+#[test]
+fn dur_splits_each_group_and_records_the_hidden_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("blank");
+    let result = blank("dur", Blindness::L0, &out);
+    let count = |group: TestGroup, hidden: bool| {
+        result
+            .tests
+            .iter()
+            .filter(|t| t.group == group && t.hidden == hidden)
+            .count()
     };
-    assert!(blank_crate(&fixture("range"), dir.path(), &options).is_err());
+    // 10 unit tests, 3 integration tests, 2 doctests (the `text` block is not one); 20% hidden,
+    // rounded, per group.
+    assert_eq!(
+        (count(TestGroup::Unit, false), count(TestGroup::Unit, true)),
+        (8, 2)
+    );
+    assert_eq!(
+        (
+            count(TestGroup::Integration, false),
+            count(TestGroup::Integration, true)
+        ),
+        (2, 1)
+    );
+    assert_eq!(
+        (
+            count(TestGroup::Doctest, false),
+            count(TestGroup::Doctest, true)
+        ),
+        (2, 0)
+    );
+    assert!(result.unconverted_doctests.is_empty());
+
+    let manifest: HiddenManifest =
+        serde_json::from_str(&read(&hidden_dir(&out), HIDDEN_MANIFEST)).unwrap();
+    assert_eq!(manifest.tests.len(), 3);
+    for hidden in &manifest.tests {
+        let name = hidden.id.rsplit("::").next().unwrap();
+        let file = read(&out, hidden.file.to_str().unwrap());
+        assert!(
+            !file.contains(&format!("fn {name}()")),
+            "{} is still visible",
+            hidden.id
+        );
+        assert!(
+            hidden.source.contains(&format!("fn {name}()")),
+            "{}",
+            hidden.source
+        );
+        match hidden.group {
+            TestGroup::Unit => {
+                assert_eq!(hidden.file, PathBuf::from("src/lib.rs"));
+                assert_eq!(hidden.module, ["tests"]);
+            }
+            TestGroup::Integration => {
+                assert_eq!(hidden.file, PathBuf::from("tests/api.rs"));
+                assert!(hidden.module.is_empty());
+            }
+            TestGroup::Doctest => unreachable!(),
+        }
+    }
+
+    let doctests = read(&out, "tests/molde_doctests.rs");
+    assert!(
+        doctests.contains("fn doctest_parse_duration_0()"),
+        "{doctests}"
+    );
+    assert!(
+        doctests.contains("#[should_panic]\nfn doctest_parse_duration_1()"),
+        "{doctests}"
+    );
+}
+
+#[test]
+fn the_visible_tests_are_the_same_at_every_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut seen = Vec::new();
+    for level in LEVELS {
+        let out = dir.path().join(format!("{level:?}"));
+        let result = blank("slug", level, &out);
+        seen.push((
+            result.tests.clone(),
+            read(&out, "tests/molde_doctests.rs"),
+            read(&hidden_dir(&out), HIDDEN_MANIFEST),
+        ));
+    }
+    assert_eq!(seen[0], seen[1]);
+    assert_eq!(seen[1], seen[2]);
+}
+
+#[test]
+fn kept_docs_lose_their_doctests_but_not_their_prose() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("blank");
+    blank("dur", Blindness::L1, &out);
+    let lib = read(&out, "src/lib.rs");
+    assert!(
+        lib.contains("/// Units are `s`, `m`, `h` and `d`."),
+        "{lib}"
+    );
+    assert!(!lib.contains("parse_duration(\"1h1s\")"), "{lib}");
+    assert!(!lib.contains("should_panic"), "{lib}");
+    assert!(
+        lib.contains("/// ```text\n/// 90s, 5m, 1h30m, 2d\n/// ```"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn converted_doctests_pass_against_the_original() {
+    let work = tempfile::tempdir().unwrap();
+    for name in ["slug", "dur"] {
+        let copy = work.path().join(name);
+        copy_dir(&fixture(name), &copy);
+        let (text, unconverted) = doctests_as_tests(&copy).unwrap();
+        assert!(unconverted.is_empty(), "{name}: {unconverted:?}");
+        fs::create_dir_all(copy.join("tests")).unwrap();
+        fs::write(copy.join("tests/molde_doctests.rs"), text).unwrap();
+        let output = Command::new(cargo())
+            .args(["test", "--offline", "--quiet", "--test", "molde_doctests"])
+            .current_dir(&copy)
+            .env("CARGO_TARGET_DIR", work.path().join("target"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{name}:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains("2 passed"), "{name}: {stdout}");
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if name == "target" || name == "Cargo.lock" {
+            continue;
+        }
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &to.join(name));
+        } else {
+            fs::copy(entry.path(), to.join(name)).unwrap();
+        }
+    }
 }

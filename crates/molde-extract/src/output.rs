@@ -1,43 +1,71 @@
-//! Writing the blank crate to disk (SPEC §5.1.3–4).
+//! Writing the blank crate and the hidden tests to disk (SPEC §5.1.3–5).
 //!
 //! The blank crate holds:
 //! - `Cargo.toml`, rewritten: no `[lints]`, no binaries, examples or benches, an empty
 //!   `[workspace]` so it builds on its own wherever it is, and below L2 no crate-level prose
 //!   (`description`, `readme`, `keywords`, ...);
 //! - `Cargo.lock`, if the target has one;
-//! - the library's modules, blanked and stripped;
+//! - the library's modules, blanked and stripped, without the hidden unit tests;
 //! - the non-Rust files next to them (data for `include_str!` and the like), except Markdown: it
 //!   only ever feeds `#[doc = include_str!(...)]`, which the blank crate drops;
-//! - `tests/`, with comments and docs stripped;
+//! - `tests/`, with comments and docs stripped, without the hidden integration tests;
+//! - `tests/molde_doctests.rs`: the visible doctests, as ordinary tests;
 //! - the build script, if any, stripped the same way;
 //! - at L2, the README.
+//!
+//! The hidden tests go to `manifest.json` in their own directory, which never enters a sandbox.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use molde_core::config::Blindness;
+use molde_core::config::{Blindness, Config};
 
 use crate::ExtractError;
-use crate::blank::{FnChange, plan};
+use crate::blank::{FnChange, FnKey, plan};
+use crate::doctest::{self, Doctest};
 use crate::glob::FnFilter;
 use crate::rewrite::{FileRole, rewrite_file};
 use crate::select::{Target, select};
 use crate::source::CrateSource;
+use crate::split::{
+    FoundTest, HIDDEN_SCHEMA_VERSION, HiddenManifest, HiddenTest, TestCase, TestGroup, find_tests,
+    split,
+};
 
-/// What to blank, and how much the agent sees.
+/// What to blank, how much the agent sees, and how to split the tests.
 #[derive(Debug, Clone)]
 pub struct BlankOptions {
     pub filter: FnFilter,
     pub blindness: Blindness,
+    /// Share of each test group held back, in `[0, 1)`.
+    pub hidden_ratio: f64,
+    pub seed: u64,
+}
+
+impl BlankOptions {
+    /// The options a `molde.toml` asks for.
+    pub fn from_config(config: &Config) -> Result<Self, ExtractError> {
+        Ok(Self {
+            filter: FnFilter::from_config(&config.target)?,
+            blindness: config.rebuild.blindness,
+            hidden_ratio: config.rebuild.hidden_ratio,
+            seed: config.rebuild.seed,
+        })
+    }
 }
 
 /// What [`blank_crate`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BlankCrate {
     pub targets: Vec<Target>,
     /// Every function whose body was blanked or kept for a reason, or that was deleted.
     pub changes: Vec<FnChange>,
+    /// Every test, visible or hidden.
+    pub tests: Vec<TestCase>,
+    /// Doctests that could not be turned into tests (their code does not parse once wrapped).
+    /// They are in neither side of the split.
+    pub unconverted_doctests: Vec<String>,
 }
 
 /// Package keys that describe the crate in prose. The agent sees them only at L2, with the README.
@@ -51,34 +79,124 @@ const PROSE_KEYS: &[&str] = &[
     "categories",
 ];
 
-/// Builds the blank crate of the target in `root` into `out`, which must not exist or be empty.
+/// The name of the manifest of hidden tests.
+pub const HIDDEN_MANIFEST: &str = "manifest.json";
+
+/// A library file, parsed, with what it is.
+struct LibFile {
+    role: FileRole,
+    /// The path of the module at its top, such as `crate::parse`.
+    module: String,
+    /// The `#[cfg]` predicates of that module.
+    cfg: Vec<String>,
+    ast: syn::File,
+}
+
+/// Builds the blank crate of the target in `root` into `blank`, and its hidden tests into
+/// `hidden`. Neither directory may exist with something in it.
 pub fn blank_crate(
     root: &Path,
-    out: &Path,
+    blank: &Path,
+    hidden: &Path,
     options: &BlankOptions,
 ) -> Result<BlankCrate, ExtractError> {
     let source = CrateSource::load(root)?;
     let targets = select(&source, &options.filter);
-    let plan = plan(&source, &targets);
-    prepare_output(out)?;
+    prepare_output(blank)?;
+    prepare_output(hidden)?;
     let level = options.blindness;
 
     // Library files, each with the role of the first module it holds.
-    let mut files: BTreeMap<PathBuf, FileRole> = BTreeMap::new();
+    let mut lib_files: BTreeMap<PathBuf, LibFile> = BTreeMap::new();
     for (i, module) in source.modules().iter().enumerate() {
-        files.entry(module.file.clone()).or_insert(FileRole {
-            lib_root: i == 0,
-            public: module.is_pub,
-            test: module.cfg_test,
-        });
+        if lib_files.contains_key(&module.file) {
+            continue;
+        }
+        let ast = parse(root, &module.file)?;
+        lib_files.insert(
+            module.file.clone(),
+            LibFile {
+                role: FileRole {
+                    lib_root: i == 0,
+                    public: module.is_pub,
+                    test: module.cfg_test,
+                },
+                module: module.path_string(),
+                cfg: module.cfg.clone(),
+                ast,
+            },
+        );
     }
-    for (path, role) in &files {
-        let mut file = parse(root, path)?;
-        rewrite_file(&mut file, path, *role, Some(&plan), level);
-        write(out, path, &print(file))?;
-    }
+    let test_files: Vec<(PathBuf, syn::File)> = rust_files(root, Path::new("tests"))?
+        .into_iter()
+        .map(|path| parse(root, &path).map(|ast| (path, ast)))
+        .collect::<Result<_, _>>()?;
 
-    // Data files next to the library sources.
+    // Every test, then the split.
+    let mut found: Vec<(TestGroup, PathBuf, FoundTest)> = Vec::new();
+    let mut doctests: Vec<Doctest> = Vec::new();
+    for (path, file) in &lib_files {
+        for test in find_tests(&file.ast, path, &file.module) {
+            found.push((TestGroup::Unit, path.clone(), test));
+        }
+        if !file.role.test {
+            doctest::collect(&file.ast, &file.module, &file.cfg, &mut doctests);
+        }
+    }
+    for (path, ast) in &test_files {
+        for test in find_tests(ast, path, &path.display().to_string()) {
+            found.push((TestGroup::Integration, path.clone(), test));
+        }
+    }
+    let doctest_file = doctest_file_name(root);
+    let (converted, unconverted_doctests) = convert(&doctests);
+    // Every converted doctest parses on its own, so they parse together.
+    let doctest_ast = syn::parse_file(
+        &converted
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap_or_else(|_| syn::parse_quote!());
+    let outside_tests: Vec<&syn::File> = test_files
+        .iter()
+        .map(|(_, ast)| ast)
+        .chain(std::iter::once(&doctest_ast))
+        .collect();
+    let plan = plan(&source, &targets, &outside_tests);
+    let mut tests: Vec<TestCase> = found
+        .iter()
+        .map(|(group, _, t)| TestCase {
+            id: t.id.clone(),
+            group: *group,
+            hidden: false,
+        })
+        .chain(converted.iter().map(|(id, _)| TestCase {
+            id: id.clone(),
+            group: TestGroup::Doctest,
+            hidden: false,
+        }))
+        .collect();
+    split(&mut tests, options.hidden_ratio, options.seed);
+    let hidden_ids: BTreeSet<(TestGroup, &str)> = tests
+        .iter()
+        .filter(|t| t.hidden)
+        .map(|t| (t.group, t.id.as_str()))
+        .collect();
+    let is_hidden = |group: TestGroup, id: &str| hidden_ids.contains(&(group, id));
+    let removed: BTreeSet<FnKey> = found
+        .iter()
+        .filter(|(group, _, t)| is_hidden(*group, &t.id))
+        .map(|(_, _, t)| t.key.clone())
+        .collect();
+
+    // The library.
+    for (path, file) in lib_files {
+        let mut ast = file.ast;
+        rewrite_file(&mut ast, &path, file.role, Some(&plan), &removed, level);
+        write(blank, &path, &print(ast))?;
+    }
     let lib_dir = source
         .modules()
         .first()
@@ -86,60 +204,194 @@ pub fn blank_crate(
         .map(Path::to_path_buf)
         .unwrap_or_default();
     if !lib_dir.as_os_str().is_empty() {
+        let module_files: BTreeSet<&PathBuf> = source.modules().iter().map(|m| &m.file).collect();
         for path in walk(root, &lib_dir)? {
             let rust_or_docs = path.extension().is_some_and(|e| e == "rs" || e == "md");
-            if !rust_or_docs && !files.contains_key(&path) {
-                copy(root, out, &path)?;
+            if !rust_or_docs && !module_files.contains(&path) {
+                copy(root, blank, &path)?;
             }
         }
     }
 
-    // Integration tests: every file, Rust sources stripped.
+    // Integration tests, the visible doctests, and the rest of `tests/`.
     let test_role = FileRole {
         lib_root: false,
         public: false,
         test: true,
     };
-    let tests_dir = PathBuf::from("tests");
-    if root.join(&tests_dir).is_dir() {
-        for path in walk(root, &tests_dir)? {
-            if path.extension().is_some_and(|e| e == "rs") {
-                let mut file = parse(root, &path)?;
-                rewrite_file(&mut file, &path, test_role, None, level);
-                write(out, &path, &print(file))?;
-            } else {
-                copy(root, out, &path)?;
+    for (path, mut ast) in test_files {
+        rewrite_file(&mut ast, &path, test_role, None, &removed, level);
+        write(blank, &path, &print(ast))?;
+    }
+    let tests_dir = Path::new("tests");
+    if root.join(tests_dir).is_dir() {
+        for path in walk(root, tests_dir)? {
+            if path.extension().is_none_or(|e| e != "rs") {
+                copy(root, blank, &path)?;
             }
         }
     }
-
+    let visible_doctests: Vec<&str> = converted
+        .iter()
+        .filter(|(id, _)| !is_hidden(TestGroup::Doctest, id))
+        .map(|(_, text)| text.as_str())
+        .collect();
     let manifest_path = PathBuf::from("Cargo.toml");
     let mut manifest = read_manifest(root, &manifest_path)?;
+    if !visible_doctests.is_empty() {
+        let text = doctest_prelude(&manifest) + &visible_doctests.join("\n");
+        let ast = syn::parse_file(&text).map_err(|source| ExtractError::Parse {
+            path: doctest_file.clone(),
+            line: source.span().start().line,
+            column: source.span().start().column + 1,
+            source,
+        })?;
+        write(blank, &doctest_file, &print(ast))?;
+    }
+
+    // The manifest, the build script, the README and the lockfile.
     if let Some(build) = build_script(root, &manifest) {
         let mut file = parse(root, &build)?;
-        rewrite_file(&mut file, &build, test_role, None, Blindness::L0);
-        write(out, &build, &print(file))?;
+        let none = BTreeSet::new();
+        rewrite_file(&mut file, &build, test_role, None, &none, Blindness::L0);
+        write(blank, &build, &print(file))?;
     }
     if level == Blindness::L2
         && let Some(readme) = readme(root, &manifest)
     {
-        copy(root, out, &readme)?;
+        copy(root, blank, &readme)?;
     }
-    rewrite_manifest(&mut manifest, level);
+    let doctest_target = (!visible_doctests.is_empty()).then_some(doctest_file.as_path());
+    rewrite_manifest(&mut manifest, level, doctest_target);
     write(
-        out,
+        blank,
         &manifest_path,
         &manifest_text(manifest, &manifest_path)?,
     )?;
     let lock = PathBuf::from("Cargo.lock");
     if root.join(&lock).is_file() {
-        copy(root, out, &lock)?;
+        copy(root, blank, &lock)?;
     }
+
+    // The hidden tests.
+    let mut hidden_tests: Vec<HiddenTest> = found
+        .into_iter()
+        .filter(|(group, _, t)| is_hidden(*group, &t.id))
+        .map(|(group, file, t)| HiddenTest {
+            id: t.id,
+            group,
+            file,
+            module: t.module,
+            source: t.source,
+        })
+        .collect();
+    hidden_tests.extend(
+        converted
+            .iter()
+            .filter(|(id, _)| is_hidden(TestGroup::Doctest, id))
+            .map(|(id, text)| HiddenTest {
+                id: id.clone(),
+                group: TestGroup::Doctest,
+                file: doctest_file.clone(),
+                module: Vec::new(),
+                source: text.clone(),
+            }),
+    );
+    let manifest = HiddenManifest {
+        schema_version: HIDDEN_SCHEMA_VERSION,
+        seed: options.seed,
+        hidden_ratio: options.hidden_ratio,
+        tests: hidden_tests,
+    };
+    let json = serde_json::to_string_pretty(&manifest).map_err(|e| ExtractError::Manifest {
+        path: PathBuf::from(HIDDEN_MANIFEST),
+        message: e.to_string(),
+    })?;
+    write(hidden, Path::new(HIDDEN_MANIFEST), &(json + "\n"))?;
 
     Ok(BlankCrate {
         targets,
         changes: plan.changes,
+        tests,
+        unconverted_doctests,
     })
+}
+
+/// Doctests as test functions: `(id, text)` for those that convert, and the ids of the rest.
+fn convert(doctests: &[Doctest]) -> (Vec<(String, String)>, Vec<String>) {
+    let mut names = BTreeSet::new();
+    let mut converted = Vec::new();
+    let mut unconverted = Vec::new();
+    for d in doctests {
+        let name = unique_name(&d.id, &mut names);
+        match doctest::as_test(d, &name) {
+            Some(text) => converted.push((d.id.clone(), text)),
+            None => unconverted.push(d.id.clone()),
+        }
+    }
+    (converted, unconverted)
+}
+
+/// All the doctests of the crate in `root` as one test file, with nothing hidden or blanked, and
+/// the ids of those that do not convert. For checking the conversion against the original crate.
+pub fn doctests_as_tests(root: &Path) -> Result<(String, Vec<String>), ExtractError> {
+    let source = CrateSource::load(root)?;
+    let mut doctests = Vec::new();
+    let mut seen = BTreeSet::new();
+    for module in source.modules() {
+        if module.cfg_test || !seen.insert(module.file.clone()) {
+            continue;
+        }
+        let ast = parse(root, &module.file)?;
+        doctest::collect(&ast, &module.path_string(), &module.cfg, &mut doctests);
+    }
+    let (converted, unconverted) = convert(&doctests);
+    let manifest = read_manifest(root, Path::new("Cargo.toml"))?;
+    let texts: Vec<String> = std::iter::once(doctest_prelude(&manifest))
+        .chain(converted.into_iter().map(|(_, text)| text))
+        .collect();
+    Ok((texts.join("\n"), unconverted))
+}
+
+/// `tests/molde_doctests.rs`, or with a number if the target already has that file.
+fn doctest_file_name(root: &Path) -> PathBuf {
+    (1..)
+        .map(|n| match n {
+            1 => PathBuf::from("tests/molde_doctests.rs"),
+            n => PathBuf::from(format!("tests/molde_doctests_{n}.rs")),
+        })
+        .find(|p| !root.join(p).exists())
+        .unwrap_or_else(|| PathBuf::from("tests/molde_doctests.rs"))
+}
+
+/// A test function name for a doctest id: `crate::m::f#0` becomes `doctest_m_f_0`.
+fn unique_name(id: &str, taken: &mut BTreeSet<String>) -> String {
+    let id = id.strip_prefix("crate").unwrap_or(id);
+    let mut base = String::from("doctest");
+    for word in id.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if !word.is_empty() {
+            base.push('_');
+            base.push_str(&word.to_ascii_lowercase());
+        }
+    }
+    let mut name = base.clone();
+    let mut n = 2;
+    while !taken.insert(name.clone()) {
+        name = format!("{base}_{n}");
+        n += 1;
+    }
+    name
+}
+
+/// The `.rs` files under `dir` (relative to `root`), if it exists.
+fn rust_files(root: &Path, dir: &Path) -> Result<Vec<PathBuf>, ExtractError> {
+    if !root.join(dir).is_dir() {
+        return Ok(Vec::new());
+    }
+    Ok(walk(root, dir)?
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
+        .collect())
 }
 
 /// Prints a file with `prettyplease`, with a blank line between top-level items (except between
@@ -264,6 +516,26 @@ fn read_manifest(root: &Path, path: &Path) -> Result<toml::Table, ExtractError> 
         })
 }
 
+/// What the converted doctests need at the top of their file. In edition 2015 the library is only
+/// in scope through `extern crate`, which rustdoc adds to each doctest.
+fn doctest_prelude(manifest: &toml::Table) -> String {
+    let edition = package(manifest).and_then(|p| p.get("edition"));
+    let is_2015 = match edition {
+        None => true,
+        Some(value) => value.as_str() == Some("2015"),
+    };
+    if !is_2015 {
+        return String::new();
+    }
+    let name = manifest
+        .get("lib")
+        .and_then(|lib| lib.get("name"))
+        .and_then(toml::Value::as_str)
+        .or_else(|| package(manifest)?.get("name")?.as_str());
+    name.map(|n| format!("extern crate {};\n", n.replace('-', "_")))
+        .unwrap_or_default()
+}
+
 fn package(manifest: &toml::Table) -> Option<&toml::Table> {
     manifest.get("package").and_then(toml::Value::as_table)
 }
@@ -302,7 +574,10 @@ fn manifest_text(mut manifest: toml::Table, path: &Path) -> Result<String, Extra
     Ok(format!("{head}\n{rest}"))
 }
 
-fn rewrite_manifest(manifest: &mut toml::Table, level: Blindness) {
+/// Keeps what builds the library and its tests. `doctests` is the converted
+/// doctest file, registered as a test target when the package turns off test
+/// discovery.
+fn rewrite_manifest(manifest: &mut toml::Table, level: Blindness, doctests: Option<&Path>) {
     for key in ["lints", "bin", "example", "bench"] {
         manifest.remove(key);
     }
@@ -320,6 +595,31 @@ fn rewrite_manifest(manifest: &mut toml::Table, level: Blindness) {
             }
         }
     }
+    let discovers_tests = manifest
+        .get("package")
+        .and_then(|p| p.get("autotests"))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(true);
+    if let Some(path) = doctests
+        && !discovers_tests
+    {
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+        let mut target = toml::Table::new();
+        target.insert(
+            "name".to_owned(),
+            toml::Value::String(name.unwrap_or_default()),
+        );
+        target.insert(
+            "path".to_owned(),
+            toml::Value::String(path.to_string_lossy().replace('\\', "/")),
+        );
+        let targets = manifest
+            .entry("test")
+            .or_insert_with(|| toml::Value::Array(Vec::new()));
+        if let toml::Value::Array(targets) = targets {
+            targets.push(toml::Value::Table(target));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -328,7 +628,7 @@ mod tests {
 
     fn manifest(text: &str, level: Blindness) -> String {
         let mut manifest: toml::Table = text.parse().unwrap();
-        rewrite_manifest(&mut manifest, level);
+        rewrite_manifest(&mut manifest, level, None);
         toml::to_string(&manifest).unwrap()
     }
 
@@ -372,6 +672,36 @@ name = "it"
         assert_eq!(package["autobins"].as_bool(), Some(false));
         assert!(!package.contains_key("description"));
         assert!(!package.contains_key("readme"));
+    }
+
+    #[test]
+    fn the_doctest_file_is_registered_only_when_discovery_is_off() {
+        let file = Path::new("tests/molde_doctests.rs");
+        let mut on: toml::Table = MANIFEST.parse().unwrap();
+        rewrite_manifest(&mut on, Blindness::L0, Some(file));
+        assert_eq!(on["test"].as_array().unwrap().len(), 1);
+
+        let off = MANIFEST.replace("[package]", "[package]\nautotests = false");
+        let mut off: toml::Table = off.parse().unwrap();
+        rewrite_manifest(&mut off, Blindness::L0, Some(file));
+        let targets = off["test"].as_array().unwrap();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[1]["name"].as_str(), Some("molde_doctests"));
+        assert_eq!(targets[1]["path"].as_str(), Some("tests/molde_doctests.rs"));
+    }
+
+    #[test]
+    fn edition_2015_doctests_import_the_library() {
+        let prelude = |text: &str| doctest_prelude(&text.parse().unwrap());
+        assert_eq!(
+            prelude("[package]\nname = \"str-sim\""),
+            "extern crate str_sim;\n"
+        );
+        assert_eq!(
+            prelude("[package]\nname = \"a\"\nedition = \"2015\"\n[lib]\nname = \"b\""),
+            "extern crate b;\n"
+        );
+        assert_eq!(prelude("[package]\nname = \"a\"\nedition = \"2018\""), "");
     }
 
     #[test]

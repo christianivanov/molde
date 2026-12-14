@@ -6,6 +6,18 @@
 ///
 /// ASCII letters and digits are kept (lowercased). Every other character is a separator: a run of
 /// separators becomes one hyphen, and leading or trailing separators are dropped.
+///
+/// ```
+/// assert_eq!(slug::slugify("Hello, World!"), "hello-world");
+/// ```
+///
+/// Slugs are stable: slugifying twice changes nothing.
+///
+/// ```
+/// # use slug::slugify;
+/// let once = slugify("Rust 2024: what's new?");
+/// assert_eq!(slugify(&once), once);
+/// ```
 pub fn slugify(input: &str) -> String {
     let mut slug = String::with_capacity(input.len());
     let mut pending_hyphen = false;

@@ -10,6 +10,23 @@ pub use error::ParseError;
 /// Parses a sequence of `<number><unit>` pairs and returns the total number of seconds.
 ///
 /// Units are `s`, `m`, `h` and `d`. Units may repeat (`1m1m` is 120). Overflow is an error.
+///
+/// ```
+/// use dur::{parse_duration, ParseError};
+///
+/// # fn main() -> Result<(), ParseError> {
+/// assert_eq!(parse_duration("1h1s")?, 3_601);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// ```should_panic
+/// dur::parse_duration("ten seconds").unwrap();
+/// ```
+///
+/// ```text
+/// 90s, 5m, 1h30m, 2d
+/// ```
 pub fn parse_duration(input: &str) -> Result<u64, ParseError> {
     if input.is_empty() {
         return Err(ParseError::Empty);
