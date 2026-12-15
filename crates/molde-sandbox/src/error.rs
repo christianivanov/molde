@@ -28,6 +28,8 @@ pub enum SandboxError {
     Archive(#[source] io::Error),
     #[error("`{0}` is not a relative path inside the workspace")]
     BadPath(String),
+    #[error("`{0}` is not a valid environment variable name")]
+    BadEnvName(String),
     #[error("no command to run")]
     EmptyCommand,
     #[error("`{0}` is not a regular file")]
@@ -36,6 +38,8 @@ pub enum SandboxError {
     TooLarge { what: String, limit: u64 },
     #[error("{0} exists and is not empty")]
     NotEmpty(PathBuf),
+    #[error("`{0}` is not a host name an egress proxy can allow")]
+    BadHost(String),
     #[error("cannot read the output of `cargo vendor`: {0}")]
     VendorConfig(String),
 }

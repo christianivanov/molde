@@ -227,6 +227,8 @@ dependencies = [
  "molde-core",
  "molde-sandbox",
  "prettyplease",
+ "serde",
+ "serde_json",
  "syn",
  "tempfile",
  "thiserror",

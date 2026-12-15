@@ -3,13 +3,13 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use molde_agent::{AgentBackend, RebuildTask, agent_for};
+use molde_agent::{API_HOST, AgentBackend, RebuildTask, agent_for, claude_code_image};
 use molde_core::config::{AgentSpec, MAX_REBUILDS, SandboxBackend};
 use molde_core::run::{REBUILD_RECORD, RebuildId, RebuildRecord, SandboxRecord};
 use molde_extract::ExtractReport;
 use molde_sandbox::{
-    Docker, Limits, Sandbox, SandboxImage, SandboxSpec, VendorVolume, host_rust_version,
-    vendor_dependencies,
+    Docker, EgressProxy, Limits, Network, Sandbox, SandboxImage, SandboxSpec, VendorVolume,
+    host_rust_version, vendor_dependencies,
 };
 
 use crate::runs::{load_config, open_run};
@@ -26,6 +26,8 @@ enum Maker {
         docker: Docker,
         image: SandboxImage,
         vendor: VendorVolume,
+        /// For agents that run inside the sandbox: their image and the proxy to their API.
+        inside: Option<Box<(SandboxImage, EgressProxy)>>,
     },
     Local,
 }
@@ -70,6 +72,13 @@ pub fn rebuild(options: &Options) -> anyhow::Result<()> {
              pass --allow-unsandboxed to do it anyway"
         );
     }
+    let claude_code = agents.contains(&AgentSpec::ClaudeCode);
+    if claude_code && config.sandbox.backend != SandboxBackend::Docker {
+        bail!(
+            "the claude-code agent runs inside a docker sandbox, with network only to its API; \
+             set sandbox.backend = \"docker\""
+        );
+    }
     let backends: Vec<Box<dyn AgentBackend>> = agents
         .iter()
         .map(|spec| agent_for(spec, &manifest.target.path))
@@ -83,17 +92,32 @@ pub fn rebuild(options: &Options) -> anyhow::Result<()> {
             // Writes the blank crate's Cargo.lock if it has none, before any copy of it.
             let deps = vendor_dependencies(&layout.blank(), &layout.vendor())?;
             let vendor = VendorVolume::create(&docker, &image, &deps)?;
+            let inside = if claude_code {
+                let agent_image = claude_code_image(&docker, &image)
+                    .context("cannot build the Claude Code image")?;
+                let proxy = EgressProxy::start(&docker, &[API_HOST])
+                    .context("cannot start the egress proxy")?;
+                Some(Box::new((agent_image, proxy)))
+            } else {
+                None
+            };
             let record = SandboxRecord {
                 backend: SandboxBackend::Docker,
                 image: Some(image.tag.clone()),
                 base_image: Some(image.base.clone()),
                 base_digest: image.base_digest.clone(),
+                agent_image: inside.as_deref().map(|(i, _)| i.tag.clone()),
+                egress_hosts: inside
+                    .as_deref()
+                    .map(|(_, p)| p.hosts().to_vec())
+                    .unwrap_or_default(),
             };
             (
                 Maker::Docker {
                     docker,
                     image,
                     vendor,
+                    inside,
                 },
                 record,
             )
@@ -107,6 +131,8 @@ pub fn rebuild(options: &Options) -> anyhow::Result<()> {
                 image: None,
                 base_image: None,
                 base_digest: None,
+                agent_image: None,
+                egress_hosts: Vec::new(),
             };
             (Maker::Local, record)
         }
@@ -127,10 +153,18 @@ pub fn rebuild(options: &Options) -> anyhow::Result<()> {
                 docker,
                 image,
                 vendor,
+                inside,
             } => {
+                let (image, network) = match inside.as_deref() {
+                    Some((agent_image, proxy)) if *spec == AgentSpec::ClaudeCode => {
+                        (agent_image, Network::Egress(proxy))
+                    }
+                    _ => (image, Network::None),
+                };
                 let spec = SandboxSpec {
                     image,
                     vendor: Some(vendor),
+                    network,
                     limits: Limits::default(),
                     wall,
                 };

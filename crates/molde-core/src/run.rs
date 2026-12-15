@@ -191,6 +191,12 @@ pub struct SandboxRecord {
     /// The image it was built from, and its registry digest when known (ADR-003).
     pub base_image: Option<String>,
     pub base_digest: Option<String>,
+    /// The image agents that run inside the sandbox used (the sandbox image plus their CLI),
+    /// and the hosts its egress proxy allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_image: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub egress_hosts: Vec<String>,
 }
 
 /// The crate under analysis.

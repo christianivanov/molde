@@ -8,6 +8,7 @@ use crate::SandboxError;
 use crate::archive::Unpacked;
 use crate::container::Container;
 use crate::docker::{Captured, Docker};
+use crate::egress::EgressProxy;
 use crate::image::SandboxImage;
 use crate::local::Local;
 use crate::vendor::VendorVolume;
@@ -42,12 +43,24 @@ impl Default for Limits {
     }
 }
 
+/// What a Docker sandbox can reach.
+#[derive(Debug, Clone, Copy, Default)]
+pub enum Network<'a> {
+    /// Nothing at all: the execution sandbox, and agents whose tools molde runs for them.
+    #[default]
+    None,
+    /// Only the hosts an egress proxy lets through, with `HTTPS_PROXY` pointing at it: a rebuild
+    /// sandbox whose agent runs inside it and must reach its API (ADR-003).
+    Egress(&'a EgressProxy),
+}
+
 /// What a Docker sandbox is made from.
 #[derive(Debug, Clone, Copy)]
 pub struct SandboxSpec<'a> {
     pub image: &'a SandboxImage,
     /// Vendored dependencies; `None` for a crate without any.
     pub vendor: Option<&'a VendorVolume>,
+    pub network: Network<'a>,
     pub limits: Limits,
     /// Wall-clock budget of the whole sandbox (`rebuild.max_wall_secs`). When it runs out the
     /// sandbox stops running commands; the workspace can still be read and exported.
@@ -189,8 +202,24 @@ impl Sandbox {
         stdin: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<ExecOutput, SandboxError> {
+        self.exec_env(argv, &[], stdin, timeout)
+    }
+
+    /// Like [`Sandbox::exec`], with environment variables for this command only, such as an
+    /// agent's credential. In a container, the values travel through the environment of the
+    /// `docker` CLI, never on its command line, and later commands do not see them.
+    pub fn exec_env(
+        &mut self,
+        argv: &[&str],
+        env: &[(&str, &str)],
+        stdin: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<ExecOutput, SandboxError> {
         if argv.is_empty() {
             return Err(SandboxError::EmptyCommand);
+        }
+        if let Some((name, _)) = env.iter().find(|(name, _)| !valid_env_name(name)) {
+            return Err(SandboxError::BadEnvName((*name).to_owned()));
         }
         if self.stopped || self.expired() {
             self.stop()?;
@@ -208,8 +237,8 @@ impl Sandbox {
         }
         let cap = self.limits.output_bytes;
         let ran = match &mut self.backend {
-            Backend::Docker(c) => c.run(argv, stdin, budget, cap)?,
-            Backend::Local(l) => l.run(argv, stdin, budget, cap)?,
+            Backend::Docker(c) => c.run(argv, env, stdin, budget, cap)?,
+            Backend::Local(l) => l.run(argv, env, stdin, budget, cap)?,
         };
         let status = match ran.code {
             _ if ran.over && cut_by_wall => ExecStatus::Expired,
@@ -266,4 +295,11 @@ impl Sandbox {
         }
         Ok(())
     }
+}
+
+/// A portable environment variable name: letters, digits and `_`, not starting with a digit.
+fn valid_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }

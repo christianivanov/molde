@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use molde_sandbox::Sandbox;
 use syn::{Attribute, Item};
 
-use crate::{AgentBackend, AgentError, RebuildOutcome, RebuildTask, verify};
+use crate::{AgentBackend, AgentError, RebuildOutcome, RebuildTask, io, verify};
 
 /// Where a target keeps its pre-written rebuilds: `<target>/rebuilds/<name>/`.
 pub const REBUILDS_DIR: &str = "rebuilds";
@@ -126,7 +126,7 @@ pub fn splice_tests(rebuild: &str, current: &str) -> Result<String, String> {
     Ok(out)
 }
 
-fn is_test_item(item: &Item) -> bool {
+pub(crate) fn is_test_item(item: &Item) -> bool {
     let attrs: &[Attribute] = match item {
         Item::Const(i) => &i.attrs,
         Item::Enum(i) => &i.attrs,
@@ -148,7 +148,7 @@ fn is_test_item(item: &Item) -> bool {
     })
 }
 
-fn walk(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<(), AgentError> {
+pub(crate) fn walk(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<(), AgentError> {
     let dir = root.join(rel);
     let mut entries: Vec<_> = fs::read_dir(&dir)
         .map_err(|e| io(&dir, e))?
@@ -165,13 +165,6 @@ fn walk(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<(), AgentErro
         }
     }
     Ok(())
-}
-
-fn io(path: &Path, source: std::io::Error) -> AgentError {
-    AgentError::Io {
-        path: path.to_owned(),
-        source,
-    }
 }
 
 #[cfg(test)]

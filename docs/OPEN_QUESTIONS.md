@@ -396,6 +396,25 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   agrees with the original for `lo > hi`; every `tight` rebuild agrees with the original; every `buggy` rebuild
   applies the 400-year rule that the original misses; one `overfit` rebuild hardcodes the test inputs.
 
+### T2.3 in progress: what is built and verified so far — ADR-003
+
+- **Built:** `EgressProxy` (an internal Docker network whose only way out is tinyproxy, allowing `CONNECT` to
+  port 443 of listed hosts), `Network::Egress` on `SandboxSpec`, `Sandbox::exec_env` (per-command environment;
+  values travel through the `docker` CLI's environment, never its command line), `SandboxImage::derive`,
+  `ClaudeCodeAgent` (Claude Code pinned at 2.1.347 in a derived image), and `restore`, which puts back the tests
+  and everything outside `src/` an agent changed before molde verifies. `molde rebuild` wires it up; claude-code
+  requires the docker backend, even with `--allow-unsandboxed`.
+- **ADR-003 facts, checked with Claude Code 2.1.347 and an invalid credential:** (1) the CLI honors
+  `HTTPS_PROXY` and contacts only `api.anthropic.com`; (3) both `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN`
+  are read from the environment and go only to the API host, and the CLI runs with a read-only root filesystem;
+  (4) `--output-format json` reports `num_turns`, `total_cost_usd`, `usage` and `api_error_status`. The flags used
+  (`--tools`, `--allowedTools`, `--permission-mode dontAsk`, `--max-turns` (not in `--help`), `--max-budget-usd`,
+  `--setting-sources ""`, `--strict-mcp-config`, `--disable-slash-commands`, `--no-session-persistence`) are
+  accepted.
+- **Still to verify with a real credential before T2.3 closes:** (2) that the tool restriction holds in a real
+  session; the `subtype`/`terminal_reason` values for the turn and budget limits; a real rebuild of a fixture,
+  with its cost. `molde cost` (Q12) is not done.
+
 ### License — §16
 
 `LICENSE` in the repository is Apache-2.0, and the crates declare `license = "Apache-2.0"`. Changing to AGPL-3.0 later

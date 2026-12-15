@@ -5,8 +5,15 @@
 //! result itself with [`verify`]: does it compile, and does it pass the visible tests.
 //!
 //! - [`MockAgent`] replays pre-written rebuilds. Every molde test uses it; it never calls an LLM.
-//! - `ClaudeCodeAgent` (T2.3) and `ApiAgent` (T2.4) are not built yet.
+//! - [`ClaudeCodeAgent`] runs the Claude Code CLI headless inside the rebuild sandbox, which
+//!   reaches only the API through an egress proxy.
+//! - `ApiAgent` (T2.4) is not built yet.
+//!
+//! An agent that runs code of its own puts its rebuild through [`restore`] before [`verify`]:
+//! tests and everything outside `src/` go back to how the agent found them.
 
+mod claude_code;
+mod guard;
 mod mock;
 mod task;
 mod verify;
@@ -17,6 +24,10 @@ use molde_core::config::AgentSpec;
 use molde_core::run::{RebuildStatus, TokenUsage};
 use molde_sandbox::{Sandbox, SandboxError};
 
+pub use claude_code::{
+    API_HOST, CLAUDE_CODE_VERSION, ClaudeCodeAgent, Credential, claude_code_image,
+};
+pub use guard::{Restored, restore};
 pub use mock::{MockAgent, REBUILDS_DIR, splice_tests};
 pub use task::{Budget, REBUILD_PROMPT, RebuildTask};
 pub use verify::{Verification, verify};
@@ -67,6 +78,20 @@ pub enum AgentError {
     },
     #[error("the `{0}` agent is not implemented yet")]
     NotImplemented(String),
+    #[error(
+        "the claude-code agent needs a credential: set CLAUDE_CODE_OAUTH_TOKEN (from `claude \
+         setup-token`, for a Claude subscription) or ANTHROPIC_API_KEY"
+    )]
+    NoCredential,
+    #[error("{0}")]
+    Agent(String),
+}
+
+pub(crate) fn io(path: &Path, source: std::io::Error) -> AgentError {
+    AgentError::Io {
+        path: path.to_owned(),
+        source,
+    }
 }
 
 /// The agent a `molde.toml` names. `target` is the crate under analysis: [`MockAgent`] reads its
@@ -74,6 +99,7 @@ pub enum AgentError {
 pub fn agent_for(spec: &AgentSpec, target: &Path) -> Result<Box<dyn AgentBackend>, AgentError> {
     match spec {
         AgentSpec::Mock => Ok(Box::new(MockAgent::new(target.join(REBUILDS_DIR)))),
+        AgentSpec::ClaudeCode => Ok(Box::new(ClaudeCodeAgent::from_env()?)),
         other => Err(AgentError::NotImplemented(other.to_string())),
     }
 }

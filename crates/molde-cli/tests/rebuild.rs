@@ -220,8 +220,9 @@ fn the_unsandboxed_backend_is_for_the_mock_only() {
     ok(dir.path(), &["extract"]);
     let err = fails(dir.path(), &["rebuild"]);
     assert!(err.contains("--allow-unsandboxed"), "{err}");
+    // Claude Code acts wherever it runs, so not even --allow-unsandboxed puts it on the host.
     let err = fails(dir.path(), &["rebuild", "--allow-unsandboxed"]);
-    assert!(err.contains("not implemented yet"), "{err}");
+    assert!(err.contains("sandbox.backend = \"docker\""), "{err}");
 }
 
 #[test]

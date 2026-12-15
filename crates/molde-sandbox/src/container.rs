@@ -7,7 +7,7 @@ use crate::SandboxError;
 use crate::archive::{self, SKIPPED_TOP, Unpacked, pack_dir, pack_file, workspace_path};
 use crate::docker::{self, CLI_TIMEOUT, Docker, capture};
 use crate::image::{CARGO_HOME, SANDBOX_USER, TARGET_DIR, VENDOR_DIR, WORKSPACE};
-use crate::sandbox::{Ran, SandboxSpec};
+use crate::sandbox::{Network, Ran, SandboxSpec};
 
 /// Extra time a command gets past its timeout before the host kills the container.
 const KILL_GRACE: Duration = Duration::from_secs(10);
@@ -61,6 +61,7 @@ impl Container {
     pub(crate) fn run(
         &mut self,
         argv: &[&str],
+        env: &[(&str, &str)],
         stdin: Option<&[u8]>,
         budget: Duration,
         cap: usize,
@@ -69,6 +70,11 @@ impl Container {
         let mut args = vec!["exec"];
         if stdin.is_some() {
             args.push("--interactive");
+        }
+        // `--env NAME` without a value: Docker takes it from the CLI's own environment, so a
+        // secret never shows on a command line.
+        for (name, _) in env {
+            args.extend(["--env", name]);
         }
         args.extend([
             "--user",
@@ -82,8 +88,10 @@ impl Container {
 
         let feed_bytes = stdin.unwrap_or_default();
         let feed = |w: &mut dyn std::io::Write| w.write_all(feed_bytes);
+        let mut command = self.docker.command(&args);
+        command.envs(env.iter().copied());
         let (done, stdout) = docker::run(
-            self.docker.command(&args),
+            command,
             stdin.is_some().then_some(&feed as &docker::Feed<'_>),
             |out| capture(out, cap),
             budget + KILL_GRACE,
@@ -195,8 +203,6 @@ pub(crate) fn create_args(spec: &SandboxSpec<'_>) -> Vec<String> {
         "molde.sandbox=1",
         "--user",
         SANDBOX_USER,
-        "--network",
-        "none",
         "--cap-drop",
         "ALL",
         "--security-opt",
@@ -208,6 +214,16 @@ pub(crate) fn create_args(spec: &SandboxSpec<'_>) -> Vec<String> {
     ]
     .map(String::from)
     .into();
+    match spec.network {
+        Network::None => args.extend(["--network", "none"].map(String::from)),
+        Network::Egress(proxy) => {
+            args.extend(["--network".into(), proxy.network().to_owned()]);
+            // Both spellings: tools disagree on which one they read.
+            for name in ["HTTPS_PROXY", "https_proxy"] {
+                args.extend(["--env".into(), format!("{name}={}", proxy.url())]);
+            }
+        }
+    }
     args.push("--tmpfs".into());
     args.push(format!("/tmp:rw,nosuid,nodev,size={}", limits.tmp_bytes));
     args.push(format!("--cpus={}", limits.cpus));
@@ -248,6 +264,7 @@ mod tests {
         let spec = SandboxSpec {
             image: &image,
             vendor: None,
+            network: Network::None,
             limits: Limits::default(),
             wall: Duration::from_secs(60),
         };

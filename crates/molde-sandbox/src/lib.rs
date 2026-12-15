@@ -10,6 +10,9 @@
 //! - [`Sandbox`] is one container: a fresh copy of the blank crate in `/work`, no network, no
 //!   capabilities, a read-only root filesystem, CPU, memory and process limits, a timeout per
 //!   command and a wall-clock budget for the whole sandbox.
+//! - [`EgressProxy`] is the exception to "no network": for an agent that runs inside its
+//!   sandbox, an internal network whose only way out is a proxy that allows its API host.
+//!   [`SandboxImage::derive`] adds the agent's CLI to the image.
 //!
 //! The `none` backend, [`Sandbox::local`], runs commands on the host in a temporary copy, with
 //! a reduced environment and the same timeouts, but no isolation. It is for developing molde
@@ -23,6 +26,7 @@
 mod archive;
 mod container;
 mod docker;
+mod egress;
 mod error;
 mod image;
 mod local;
@@ -31,9 +35,10 @@ mod vendor;
 
 pub use archive::{Unpacked, workspace_path};
 pub use docker::{Captured, Docker};
+pub use egress::{EgressProxy, PROXY_HOST, PROXY_PORT};
 pub use error::SandboxError;
 pub use image::{
     CARGO_HOME, SANDBOX_USER, SandboxImage, TARGET_DIR, VENDOR_DIR, WORKSPACE, host_rust_version,
 };
-pub use sandbox::{ExecOutput, ExecStatus, Limits, Sandbox, SandboxSpec};
+pub use sandbox::{ExecOutput, ExecStatus, Limits, Network, Sandbox, SandboxSpec};
 pub use vendor::{VendorVolume, VendoredDeps, vendor_dependencies};

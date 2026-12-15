@@ -54,6 +54,7 @@ impl Local {
     pub(crate) fn run(
         &mut self,
         argv: &[&str],
+        env: &[(&str, &str)],
         stdin: Option<&[u8]>,
         budget: Duration,
         cap: usize,
@@ -70,6 +71,7 @@ impl Local {
                 command.env(key, value);
             }
         }
+        command.envs(env.iter().copied());
         let feed_bytes = stdin.unwrap_or_default();
         let feed = |w: &mut dyn io::Write| w.write_all(feed_bytes);
         let feed = stdin.is_some().then_some(&feed as &docker::Feed<'_>);

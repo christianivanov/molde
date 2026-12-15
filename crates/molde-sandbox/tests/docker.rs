@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use molde_extract::{BlankOptions, FnFilter, HIDDEN_MANIFEST, HiddenManifest, blank_crate};
 use molde_sandbox::{
-    Docker, ExecOutput, ExecStatus, Limits, Sandbox, SandboxError, SandboxImage, SandboxSpec,
-    VendorVolume, host_rust_version, vendor_dependencies,
+    Docker, EgressProxy, ExecOutput, ExecStatus, Limits, Network, PROXY_HOST, PROXY_PORT, Sandbox,
+    SandboxError, SandboxImage, SandboxSpec, VendorVolume, host_rust_version, vendor_dependencies,
 };
 
 fn docker() -> Docker {
@@ -31,6 +31,7 @@ fn spec(wall: Duration) -> SandboxSpec<'static> {
     SandboxSpec {
         image: image(),
         vendor: None,
+        network: Network::None,
         limits: Limits {
             memory_bytes: 1 << 30,
             pids: 256,
@@ -446,4 +447,93 @@ fn docker_inspect(id: &str) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[test]
+#[ignore = "needs a Docker daemon"]
+fn per_command_environment_stays_with_its_command() {
+    let dir = tempfile::tempdir().unwrap();
+    write_crate(dir.path(), "", "");
+    let mut sandbox = Sandbox::docker(&docker(), &spec(10 * MINUTE), dir.path()).unwrap();
+    let out = sandbox
+        .exec_env(
+            &["sh", "-c", "echo \"$MOLDE_SECRET\""],
+            &[("MOLDE_SECRET", "s3cret value")],
+            None,
+            MINUTE,
+        )
+        .unwrap();
+    assert_eq!(out.stdout.text().trim(), "s3cret value");
+    assert_eq!(
+        stdout(&mut sandbox, "echo \"[$MOLDE_SECRET]\"").trim(),
+        "[]"
+    );
+    assert!(matches!(
+        sandbox.exec_env(&["true"], &[("BAD NAME", "x")], None, MINUTE),
+        Err(SandboxError::BadEnvName(_))
+    ));
+}
+
+/// Sends `CONNECT <target>` to the proxy from inside the sandbox and returns its status line.
+fn connect_through_proxy(sandbox: &mut Sandbox, target: &str) -> String {
+    let script = format!(
+        "exec 3<>/dev/tcp/{PROXY_HOST}/{PROXY_PORT} || exit 9; \
+         printf 'CONNECT {target} HTTP/1.1\\r\\nHost: {target}\\r\\n\\r\\n' >&3; \
+         timeout 20 head -n 1 <&3"
+    );
+    let out = sandbox
+        .exec(&["bash", "-c", &script], None, MINUTE)
+        .unwrap();
+    out.stdout.text().trim().to_owned()
+}
+
+#[test]
+#[ignore = "needs a Docker daemon and network"]
+fn an_egress_proxy_lets_through_only_its_hosts() {
+    let docker = docker();
+    let proxy = EgressProxy::start(&docker, &["api.anthropic.com"]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    write_crate(dir.path(), "", "");
+    let spec = SandboxSpec {
+        network: Network::Egress(&proxy),
+        ..spec(10 * MINUTE)
+    };
+    let mut sandbox = Sandbox::docker(&docker, &spec, dir.path()).unwrap();
+
+    assert_eq!(
+        stdout(&mut sandbox, "echo $HTTPS_PROXY").trim(),
+        proxy.url()
+    );
+    let allowed = connect_through_proxy(&mut sandbox, "api.anthropic.com:443");
+    assert!(allowed.contains(" 200"), "{allowed}");
+    for refused in ["crates.io:443", "github.com:443", "api.anthropic.com:80"] {
+        let line = connect_through_proxy(&mut sandbox, refused);
+        assert!(!line.contains(" 200"), "{refused}: {line}");
+    }
+    // No way around the proxy: no DNS for outside names, no route out.
+    assert!(!sh(&mut sandbox, "getent hosts crates.io").success());
+    assert!(
+        !sh(
+            &mut sandbox,
+            "timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'"
+        )
+        .success()
+    );
+
+    let log = proxy.log().unwrap();
+    assert!(log.contains("CONNECT api.anthropic.com:443"), "{log}");
+    assert!(log.contains("refused"), "{log}");
+
+    // The network and the proxy go away with it.
+    let network = proxy.network().to_owned();
+    drop(sandbox);
+    drop(proxy);
+    assert!(
+        std::process::Command::new("docker")
+            .args(["network", "inspect", &network])
+            .output()
+            .map(|o| !o.status.success())
+            .unwrap_or(true),
+        "{network} still exists"
+    );
 }
