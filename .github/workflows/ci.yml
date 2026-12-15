@@ -33,6 +33,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    # Hosted macOS runners are often not assigned at all ("not acquired ... capacity
+    # constraints"). The macOS job still runs and reports, but it does not fail the workflow.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -56,4 +60,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # These tests need a Docker daemon and pull the `rust` image, so `cargo test` skips them.
-      - run: cargo test -p molde-sandbox -p molde-cli --locked -- --ignored
+      # molde-agent's builds the Claude Code image and reaches the API with an invalid key only.
+      - run: cargo test -p molde-sandbox -p molde-agent -p molde-cli --locked -- --ignored
