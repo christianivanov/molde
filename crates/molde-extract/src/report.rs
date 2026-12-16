@@ -8,6 +8,7 @@ use crate::blank::{BlankReason, FnAction, FnChange};
 use crate::obfuscate::RenameMap;
 use crate::output::BlankCrate;
 use crate::select::{Eligibility, Target, TargetKind};
+use crate::signature::FnSignature;
 use crate::split::TestCase;
 
 /// The `extract.json` file name, in the run directory.
@@ -40,6 +41,12 @@ pub struct TargetEntry {
     pub column: usize,
     /// Why the harness cannot exercise it; empty when it can.
     pub skipped: Vec<String>,
+    /// Its types, for the harness: present when it is eligible and they could be modeled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<FnSignature>,
+    /// Why an eligible target's types could not be modeled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_error: Option<String>,
 }
 
 impl TargetEntry {
@@ -98,6 +105,8 @@ impl From<&Target> for TargetEntry {
                 Eligibility::Eligible => Vec::new(),
                 Eligibility::Skipped(reasons) => reasons.iter().map(ToString::to_string).collect(),
             },
+            signature: target.signature.clone().and_then(Result::ok),
+            signature_error: target.signature.clone().and_then(Result::err),
         }
     }
 }

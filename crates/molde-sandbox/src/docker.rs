@@ -145,10 +145,24 @@ pub(crate) fn capture(mut reader: impl Read, cap: usize) -> Captured {
     }
 }
 
+/// A process's exit code, or 128 + the signal that killed it.
+fn exit_code(status: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.code().or_else(|| status.signal().map(|s| 128 + s))
+    }
+    #[cfg(not(unix))]
+    {
+        status.code()
+    }
+}
+
 /// How a command ended.
 #[derive(Debug)]
 pub(crate) struct Done {
-    /// `None` if it was killed by a signal, including at the deadline.
+    /// `None` if it was killed at the deadline. A process killed by a signal reports
+    /// 128 + the signal, as shells and `docker exec` do.
     pub code: Option<i32>,
     pub stderr: Captured,
     pub timed_out: bool,
@@ -289,7 +303,7 @@ fn run_inner<T: Send>(
             code: if timed_out {
                 None
             } else {
-                status.and_then(|s| s.code())
+                status.and_then(exit_code)
             },
             stderr,
             timed_out,

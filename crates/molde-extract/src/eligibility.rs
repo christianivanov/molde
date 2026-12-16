@@ -20,7 +20,7 @@ use crate::attrs::{derives_serde, is_non_exhaustive};
 use crate::index::{Index, TypeDefKind};
 
 /// How deep type aliases may expand into each other before we give up.
-const MAX_ALIAS_DEPTH: u32 = 32;
+pub(crate) const MAX_ALIAS_DEPTH: u32 = 32;
 
 const PRIMITIVES: &[&str] = &[
     "bool", "char", "str", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16",
@@ -352,7 +352,7 @@ impl<'i, 'a> Checker<'i, 'a> {
 
 /// The type arguments of a path segment, skipping lifetimes. `None` if there are arguments of
 /// another kind (`Fn(A) -> B`, const generics, associated types).
-fn type_arguments(arguments: &PathArguments) -> Option<Vec<&Type>> {
+pub(crate) fn type_arguments(arguments: &PathArguments) -> Option<Vec<&Type>> {
     match arguments {
         PathArguments::None => Some(Vec::new()),
         PathArguments::AngleBracketed(angle) => angle
@@ -369,7 +369,7 @@ fn type_arguments(arguments: &PathArguments) -> Option<Vec<&Type>> {
 }
 
 /// The alias's type with its type parameters replaced by `arguments`. `None` if they do not fit.
-fn expand_alias(alias: &syn::ItemType, arguments: &PathArguments) -> Option<Type> {
+pub(crate) fn expand_alias(alias: &syn::ItemType, arguments: &PathArguments) -> Option<Type> {
     let params: Vec<String> = alias
         .generics
         .params

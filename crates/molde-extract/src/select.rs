@@ -10,6 +10,7 @@ use crate::attrs::is_test_only;
 use crate::eligibility::{Checker, TypeProblem, tokens_to_string};
 use crate::glob::FnFilter;
 use crate::index::{Index, is_pub};
+use crate::signature::{FnSignature, signature};
 use crate::source::CrateSource;
 
 /// A function selected for analysis.
@@ -28,6 +29,9 @@ pub struct Target {
     /// The column of its name, counted from 1.
     pub column: usize,
     pub eligibility: Eligibility,
+    /// The types the harness works with: for an eligible target only, and only if they can be
+    /// modeled (see [`FnSignature`]); otherwise why not.
+    pub signature: Option<Result<FnSignature, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +124,9 @@ pub fn select(source: &CrateSource, filter: &FnFilter) -> Vec<Target> {
                     let public_path = index.item_public_path(m, &name).map(str::to_owned);
                     let eligibility =
                         eligibility(&mut checker, &f.sig, public_path.is_some(), false, None);
+                    let signature = eligibility
+                        .is_eligible()
+                        .then(|| signature(&index, &f.sig, None));
                     targets.push(Target {
                         path,
                         public_path,
@@ -128,6 +135,7 @@ pub fn select(source: &CrateSource, filter: &FnFilter) -> Vec<Target> {
                         line: f.sig.ident.span().start().line,
                         column: f.sig.ident.span().start().column + 1,
                         eligibility,
+                        signature,
                     });
                 }
                 Item::Impl(imp) if imp.trait_.is_none() && !is_test_only(&imp.attrs) => {
@@ -161,6 +169,9 @@ pub fn select(source: &CrateSource, filter: &FnFilter) -> Vec<Target> {
                             generic_impl,
                             Some(&imp.self_ty),
                         );
+                        let signature = eligibility
+                            .is_eligible()
+                            .then(|| signature(&index, &f.sig, Some(&imp.self_ty)));
                         targets.push(Target {
                             path,
                             public_path,
@@ -171,6 +182,7 @@ pub fn select(source: &CrateSource, filter: &FnFilter) -> Vec<Target> {
                             line: f.sig.ident.span().start().line,
                             column: f.sig.ident.span().start().column + 1,
                             eligibility,
+                            signature,
                         });
                     }
                 }

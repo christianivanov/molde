@@ -1,0 +1,209 @@
+//! The harness end to end: an original and two rebuilds, generated, built and run in a local
+//! sandbox. Needs the network the first time, to fetch proptest.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use molde_diff::{
+    Observation, Outcome, PairArgs, Planned, Side, Sizes, build, fetch_dependencies, generate,
+    pair_seed, plan, run_pair,
+};
+use molde_extract::{CrateSource, ExtractReport, FnFilter, TargetEntry, select};
+use molde_sandbox::{Limits, Sandbox};
+
+const ORIGINAL: &str = r#"
+use std::collections::HashMap;
+
+pub fn half(x: i32) -> i32 { x / 2 }
+pub fn first_word(s: &str) -> &str { s.split(' ').next().unwrap_or("") }
+pub fn add(a: u8, b: u8) -> u8 { a + b }
+pub fn spin(n: u8) -> u8 { n }
+pub fn deep(n: u32) -> u32 { n }
+pub fn tally(words: &[String]) -> HashMap<String, usize> {
+    let mut counts = HashMap::new();
+    for w in words { *counts.entry(w.clone()).or_insert(0) += 1; }
+    counts
+}
+pub fn custom(e: Error) -> u8 { 0 }
+pub enum Error { Bad }
+"#;
+
+/// Differs from the original on every function but `first_word` and `tally`.
+const DIVERGENT: &str = r#"
+use std::collections::HashMap;
+
+pub fn half(x: i32) -> i32 { x >> 1 }
+pub fn first_word(s: &str) -> &str { s.split(' ').next().unwrap_or("") }
+pub fn add(a: u8, b: u8) -> u8 { a.wrapping_add(b) }
+pub fn spin(n: u8) -> u8 { if n % 16 == 7 { loop { std::hint::spin_loop() } } n }
+pub fn deep(n: u32) -> u32 { if n % 4 == 3 { std::process::abort() } n }
+pub fn tally(words: &[String]) -> HashMap<String, usize> {
+    let mut counts = HashMap::new();
+    for w in words.iter().rev() { *counts.entry(w.clone()).or_insert(0) += 1; }
+    counts
+}
+pub fn custom(e: Error) -> u8 { 0 }
+pub enum Error { Bad }
+"#;
+
+fn write_crate(dir: &Path, package: &str, lib: &str) {
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        format!("[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n"),
+    )
+    .unwrap();
+    fs::write(dir.join("src/lib.rs"), lib).unwrap();
+}
+
+#[test]
+fn the_harness_tells_rebuilds_apart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let original = tmp.path().join("original");
+    let same = tmp.path().join("r00");
+    let divergent = tmp.path().join("r01");
+    write_crate(&original, "calc", ORIGINAL);
+    write_crate(&same, "calc", ORIGINAL);
+    write_crate(&divergent, "calc", DIVERGENT);
+
+    let source = CrateSource::load(&original).unwrap();
+    let report = ExtractReport {
+        schema_version: 1,
+        targets: select(&source, &FnFilter::all())
+            .iter()
+            .map(TargetEntry::from)
+            .collect(),
+        changes: Vec::new(),
+        tests: Vec::new(),
+        unconverted_doctests: Vec::new(),
+        renames: None,
+    };
+    let planned = plan(&report);
+    let mut targets = Vec::new();
+    for p in planned {
+        match p {
+            Planned::Exercised(t) => targets.push(t),
+            Planned::Skipped { path, reason } => {
+                assert_eq!(path, "crate::custom");
+                assert!(reason.contains("T3.3"), "{reason}");
+            }
+        }
+    }
+    let names: Vec<&str> = targets.iter().map(|t| t.path.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "crate::half",
+            "crate::first_word",
+            "crate::add",
+            "crate::spin",
+            "crate::deep",
+            "crate::tally"
+        ]
+    );
+
+    let harness = tmp.path().join("harness");
+    let spec = molde_diff::HarnessSpec {
+        original: &original,
+        rebuilds: vec![("r00".into(), &same), ("r01".into(), &divergent)],
+        targets: targets.clone(),
+        sizes: Sizes {
+            max_collection_len: 8,
+            max_string_len: 16,
+        },
+    };
+    generate(&spec, &harness).unwrap();
+    fetch_dependencies(&harness).unwrap();
+    let mut sandbox =
+        Sandbox::local(&harness, Limits::default(), Duration::from_secs(1800)).unwrap();
+    build(&mut sandbox).unwrap();
+
+    let run = |sandbox: &mut Sandbox, target: usize, rebuild: &str| {
+        let path = &targets[target].path;
+        run_pair(
+            sandbox,
+            PairArgs {
+                target,
+                rebuild,
+                cases: 300,
+                seed: pair_seed(42, path, rebuild),
+                timeout_ms: 200,
+            },
+        )
+        .unwrap()
+    };
+
+    // A verbatim copy agrees everywhere, the same number of cases every time.
+    for (index, target) in targets.iter().enumerate() {
+        let pair = run(&mut sandbox, index, "r00");
+        assert_eq!(pair.outcome, Outcome::Agree, "{}", target.path);
+        assert_eq!(pair.cases, 300);
+    }
+
+    // half: a value differs, on a negative odd number.
+    let pair = run(&mut sandbox, 0, "r01");
+    let Outcome::Diverge {
+        input,
+        original: Observation::Value(o),
+        rebuilt: Observation::Value(r),
+    } = &pair.outcome
+    else {
+        panic!("{pair:?}")
+    };
+    let x: i32 = input.trim_matches(['(', ')', ',']).parse().unwrap();
+    assert!(x < 0 && x % 2 != 0, "{input}");
+    assert_eq!(o.parse::<i32>().unwrap(), x / 2);
+    assert_eq!(r.parse::<i32>().unwrap(), x >> 1);
+    // The same seed finds the same input.
+    assert_eq!(run(&mut sandbox, 0, "r01"), pair);
+
+    // first_word returns a reference into its input: it agrees.
+    assert_eq!(run(&mut sandbox, 1, "r01").outcome, Outcome::Agree);
+
+    // add: the original panics on overflow, the rebuild wraps.
+    let pair = run(&mut sandbox, 2, "r01");
+    let Outcome::Diverge {
+        original, rebuilt, ..
+    } = &pair.outcome
+    else {
+        panic!("{pair:?}")
+    };
+    assert!(
+        matches!(original, Observation::Panic(Some(m)) if m.contains("overflow")),
+        "{original:?}"
+    );
+    assert!(matches!(rebuilt, Observation::Value(_)), "{rebuilt:?}");
+
+    // spin: the rebuild hangs, and the harness goes on without it.
+    let pair = run(&mut sandbox, 3, "r01");
+    let Outcome::Diverge { input, rebuilt, .. } = &pair.outcome else {
+        panic!("{pair:?}")
+    };
+    assert_eq!(*rebuilt, Observation::Timeout);
+    assert_eq!(
+        input.trim_matches(['(', ')', ',']).parse::<u8>().unwrap() % 16,
+        7
+    );
+    assert_eq!(pair.hung, 1);
+
+    // deep: the rebuild aborts the process; the supervisor names the call.
+    let pair = run(&mut sandbox, 4, "r01");
+    let Outcome::Crash { side, input, .. } = &pair.outcome else {
+        panic!("{pair:?}")
+    };
+    assert_eq!(*side, Side::Rebuild);
+    assert_eq!(
+        input.trim_matches(['(', ')', ',']).parse::<u32>().unwrap() % 4,
+        3
+    );
+
+    // tally: hash maps built in another order are still equal.
+    assert_eq!(run(&mut sandbox, 5, "r01").outcome, Outcome::Agree);
+
+    // An unknown rebuild is the caller's mistake.
+    let pair = run(&mut sandbox, 0, "r99");
+    assert!(matches!(pair.outcome, Outcome::Aborted { .. }), "{pair:?}");
+}

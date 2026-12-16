@@ -191,10 +191,12 @@ dependency renames:
 
 ```toml
 [dependencies]
-orig = { path = "../../target_copy", package = "<crate>" }
-r00  = { path = "../rebuilds/r00",   package = "<crate>" }
-r01  = { path = "../rebuilds/r01",   package = "<crate>" }
+orig = { path = "crates/orig", package = "molde-orig" }
+r00  = { path = "crates/r00",  package = "molde-r00" }
+r01  = { path = "crates/r01",  package = "molde-r01" }
 ```
+
+(Cargo refuses the same package name twice in one graph, so each copy is renamed; see OPEN_QUESTIONS Q6.)
 
 For each eligible function `f`:
 

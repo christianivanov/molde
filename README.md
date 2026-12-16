@@ -9,9 +9,10 @@
   <img src="assets/pipeline.svg" width="100%" alt="One molde run on the median() fixture. 01 target: the original crate. 02 extract: function bodies become todo!(), 80% of the tests stay visible and 20% are hidden. 03 rebuild: five agents rebuild the crate in a sandbox that never sees the original; four pass the visible tests. 04 diff, offline: on the shrunk input [0.0, 1.0] the original and two rebuilds return Some(0.5), two rebuilds return Some(0.0). 05 classify: the rebuilds split two against two, an ambiguity. 06 propose: a test asserting Some(0.5) passes on the original and kills the two divergent rebuilds, so it is accepted. 07 report: spec tightness with a 95% Wilson interval. The accepted test feeds back into the next run. The original and the hidden tests only ever reach the offline sandbox.">
 </p>
 
-> **Status: pre-alpha, research prototype.** The design is complete ([SPEC.md](SPEC.md)). The implementation has just
-> started, and no command works yet. No results have been measured: the examples below come from the project's own test
-> fixtures, which have planted gaps, and they show what molde is designed to report.
+> **Status: pre-alpha, research prototype.** The design is complete ([SPEC.md](SPEC.md)). The implementation is under
+> way: `molde extract`, `molde rebuild` and `molde diff` work on the project's test fixtures; classification, metrics
+> and reports do not exist yet. No results have been measured: the examples below come from those fixtures, which have
+> planted gaps, and they show what molde is designed to report.
 
 *Molde* is Spanish for *mold*. The tests are the mold, and the code is what gets cast from it.
 
@@ -408,7 +409,7 @@ actual spend. Measuring that cost is hypothesis H5.
 | M0 | Workspace, configuration, [ADRs](docs/adr/) | done |
 | M1 | Extraction: blank crate, test split, obfuscation | done |
 | M2 | Sandbox and agents (mock, Claude Code, API) | in progress |
-| M3 | Differential harness and calibration | |
+| M3 | Differential harness and calibration | in progress |
 | M4 | Classification, metrics, reports | |
 | M5 | Proposals, kill-check, closed loop | |
 | M6 | Contamination probe | |

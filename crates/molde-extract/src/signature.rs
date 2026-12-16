@@ -1,0 +1,373 @@
+//! A target's signature as the harness needs it (SPEC.md §5.4): the types of its arguments and
+//! of its result, with aliases expanded, standard types told apart from the crate's own types,
+//! and the crate's types named by their public paths.
+//!
+//! Written into `extract.json` for every eligible target, so that `molde diff` does not parse the
+//! crate again.
+
+use serde::{Deserialize, Serialize};
+use syn::{FnArg, Pat, PathArguments, ReturnType, Type, TypePath};
+
+use crate::eligibility::{MAX_ALIAS_DEPTH, expand_alias, tokens_to_string, type_arguments};
+use crate::index::Index;
+
+/// The arguments and the result of a target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FnSignature {
+    pub inputs: Vec<Param>,
+    pub output: Ty,
+}
+
+/// One argument.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Param {
+    /// Its pattern, usually its name.
+    pub name: String,
+    pub ty: Ty,
+}
+
+/// A type of an eligible signature (SPEC.md §5.1.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Ty {
+    /// `bool`, `char`, an integer or a float, by name.
+    Prim {
+        name: String,
+    },
+    Unit,
+    String,
+    /// `str`: only behind a reference.
+    Str,
+    /// `[T]`: only behind a reference.
+    Slice {
+        of: Box<Ty>,
+    },
+    /// A shared reference.
+    Ref {
+        to: Box<Ty>,
+    },
+    Vec {
+        of: Box<Ty>,
+    },
+    Option {
+        of: Box<Ty>,
+    },
+    Result {
+        ok: Box<Ty>,
+        err: Box<Ty>,
+    },
+    Tuple {
+        items: Vec<Ty>,
+    },
+    Array {
+        of: Box<Ty>,
+        len: usize,
+    },
+    HashMap {
+        key: Box<Ty>,
+        value: Box<Ty>,
+    },
+    BTreeMap {
+        key: Box<Ty>,
+        value: Box<Ty>,
+    },
+    HashSet {
+        of: Box<Ty>,
+    },
+    BTreeSet {
+        of: Box<Ty>,
+    },
+    /// A struct or enum of the crate, by its public path (`crate::error::ParseError`).
+    User {
+        path: String,
+    },
+}
+
+impl Ty {
+    /// Whether this type or a type inside it satisfies `f`.
+    pub fn any(&self, f: &impl Fn(&Ty) -> bool) -> bool {
+        if f(self) {
+            return true;
+        }
+        match self {
+            Ty::Prim { .. } | Ty::Unit | Ty::String | Ty::Str | Ty::User { .. } => false,
+            Ty::Slice { of }
+            | Ty::Ref { to: of }
+            | Ty::Vec { of }
+            | Ty::Option { of }
+            | Ty::Array { of, .. }
+            | Ty::HashSet { of }
+            | Ty::BTreeSet { of } => of.any(f),
+            Ty::Result { ok: a, err: b }
+            | Ty::HashMap { key: a, value: b }
+            | Ty::BTreeMap { key: a, value: b } => a.any(f) || b.any(f),
+            Ty::Tuple { items } => items.iter().any(|t| t.any(f)),
+        }
+    }
+}
+
+/// The signature of an eligible function. `self_ty` is what `Self` means in it. An error says
+/// why the type cannot be modeled even though it is eligible (an ambiguous name, an array length
+/// that is not a literal).
+pub(crate) fn signature(
+    index: &Index<'_>,
+    sig: &syn::Signature,
+    self_ty: Option<&Type>,
+) -> Result<FnSignature, String> {
+    let model = Model { index, self_ty };
+    let mut inputs = Vec::new();
+    for input in &sig.inputs {
+        let FnArg::Typed(arg) = input else {
+            return Err("it takes `self`".into());
+        };
+        let name = match &*arg.pat {
+            Pat::Ident(ident) => ident.ident.to_string(),
+            other => tokens_to_string(other),
+        };
+        inputs.push(Param {
+            name,
+            ty: model.ty(&arg.ty, 0)?,
+        });
+    }
+    let output = match &sig.output {
+        ReturnType::Default => Ty::Unit,
+        ReturnType::Type(_, ty) => model.ty(ty, 0)?,
+    };
+    Ok(FnSignature { inputs, output })
+}
+
+struct Model<'m, 'a> {
+    index: &'m Index<'a>,
+    self_ty: Option<&'m Type>,
+}
+
+impl Model<'_, '_> {
+    fn ty(&self, ty: &Type, depth: u32) -> Result<Ty, String> {
+        let unsupported = || Err(format!("cannot model `{}`", tokens_to_string(ty)));
+        Ok(match ty {
+            Type::Paren(p) => self.ty(&p.elem, depth)?,
+            Type::Group(g) => self.ty(&g.elem, depth)?,
+            Type::Reference(r) if r.mutability.is_none() => Ty::Ref {
+                to: Box::new(self.ty(&r.elem, depth)?),
+            },
+            Type::Slice(s) => Ty::Slice {
+                of: Box::new(self.ty(&s.elem, depth)?),
+            },
+            Type::Array(a) => {
+                let len = match &a.len {
+                    syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Int(n),
+                        ..
+                    }) => n.base10_parse::<usize>().map_err(|e| e.to_string())?,
+                    _ => {
+                        return Err(format!(
+                            "the length of `{}` is not a literal",
+                            tokens_to_string(ty)
+                        ));
+                    }
+                };
+                Ty::Array {
+                    of: Box::new(self.ty(&a.elem, depth)?),
+                    len,
+                }
+            }
+            Type::Tuple(t) if t.elems.is_empty() => Ty::Unit,
+            Type::Tuple(t) => Ty::Tuple {
+                items: t
+                    .elems
+                    .iter()
+                    .map(|e| self.ty(e, depth))
+                    .collect::<Result<_, _>>()?,
+            },
+            Type::Path(p) => self.path(ty, p, depth)?,
+            _ => return unsupported(),
+        })
+    }
+
+    fn path(&self, ty: &Type, p: &TypePath, depth: u32) -> Result<Ty, String> {
+        let shown = || tokens_to_string(ty);
+        let segments = &p.path.segments;
+        let Some(last) = segments.last() else {
+            return Err(format!("cannot model `{}`", shown()));
+        };
+        let name = last.ident.to_string();
+        let single = segments.len() == 1 && p.path.leading_colon.is_none();
+        let std_qualified = p.path.leading_colon.is_some()
+            || (segments.len() > 1
+                && segments.first().is_some_and(|s| {
+                    matches!(s.ident.to_string().as_str(), "std" | "core" | "alloc")
+                }));
+        if single && name == "Self" {
+            return match self.self_ty {
+                Some(self_ty) => Model {
+                    index: self.index,
+                    self_ty: None,
+                }
+                .ty(self_ty, depth),
+                None => Err("`Self` outside an impl".into()),
+            };
+        }
+        if !std_qualified {
+            match self.index.aliases_named(&name) {
+                [] => {}
+                [alias] => {
+                    if depth >= MAX_ALIAS_DEPTH {
+                        return Err(format!("`{}` expands too deeply", shown()));
+                    }
+                    let expanded = expand_alias(alias, &last.arguments)
+                        .ok_or_else(|| format!("cannot expand `{}`", shown()))?;
+                    return self.ty(&expanded, depth + 1);
+                }
+                _ => return Err(format!("several type aliases are named `{name}`")),
+            }
+            match self.index.types_named(&name) {
+                [] => {}
+                [only] => {
+                    let path = self
+                        .index
+                        .type_public_path(*only)
+                        .ok_or_else(|| format!("`{name}` has no public path"))?;
+                    return Ok(Ty::User {
+                        path: path.to_owned(),
+                    });
+                }
+                _ => return Err(format!("several types are named `{name}`")),
+            }
+        }
+        let args = match &last.arguments {
+            PathArguments::None => Vec::new(),
+            arguments => type_arguments(arguments)
+                .ok_or_else(|| format!("cannot model `{}`", shown()))?
+                .into_iter()
+                .map(|a| self.ty(a, depth))
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        let mut args = args.into_iter().map(Box::new);
+        let mut next = || {
+            args.next()
+                .ok_or_else(|| format!("`{}` lacks type arguments", shown()))
+        };
+        Ok(match name.as_str() {
+            "str" => Ty::Str,
+            "bool" | "char" | "f32" | "f64" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+            | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => Ty::Prim { name },
+            "String" => Ty::String,
+            "Vec" => Ty::Vec { of: next()? },
+            "Option" => Ty::Option { of: next()? },
+            "Result" => Ty::Result {
+                ok: next()?,
+                err: next()?,
+            },
+            "HashMap" => Ty::HashMap {
+                key: next()?,
+                value: next()?,
+            },
+            "BTreeMap" => Ty::BTreeMap {
+                key: next()?,
+                value: next()?,
+            },
+            "HashSet" => Ty::HashSet { of: next()? },
+            "BTreeSet" => Ty::BTreeSet { of: next()? },
+            _ => return Err(format!("cannot model `{}`", shown())),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::CrateSource;
+
+    fn model(lib: &str, function: &str) -> Result<FnSignature, String> {
+        let source = CrateSource::from_files([("src/lib.rs", lib)]).unwrap();
+        let index = Index::new(&source);
+        let f: syn::ItemFn = syn::parse_str(function).unwrap();
+        signature(&index, &f.sig, None)
+    }
+
+    fn json(sig: &FnSignature) -> String {
+        serde_json::to_string(sig).unwrap()
+    }
+
+    #[test]
+    fn std_types_are_modeled() {
+        let sig = model(
+            "",
+            "fn f(s: &str, v: &[f64], m: std::collections::HashMap<String, Vec<u8>>, t: (bool, [char; 3])) -> Option<Result<u64, String>> {}",
+        )
+        .unwrap();
+        let names: Vec<&str> = sig.inputs.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["s", "v", "m", "t"]);
+        assert_eq!(
+            sig.inputs[0].ty,
+            Ty::Ref {
+                to: Box::new(Ty::Str)
+            }
+        );
+        assert_eq!(
+            sig.inputs[3].ty,
+            Ty::Tuple {
+                items: vec![
+                    Ty::Prim {
+                        name: "bool".into()
+                    },
+                    Ty::Array {
+                        of: Box::new(Ty::Prim {
+                            name: "char".into()
+                        }),
+                        len: 3
+                    }
+                ]
+            }
+        );
+        assert_eq!(
+            json(&model("", "fn f() {}").unwrap()),
+            r#"{"inputs":[],"output":{"kind":"unit"}}"#
+        );
+        let output = &model("", "fn f() -> Option<Result<u64, String>> {}")
+            .unwrap()
+            .output;
+        assert_eq!(
+            serde_json::to_string(output).unwrap(),
+            r#"{"kind":"option","of":{"kind":"result","ok":{"kind":"prim","name":"u64"},"err":{"kind":"string"}}}"#
+        );
+    }
+
+    #[test]
+    fn aliases_and_user_types_are_resolved() {
+        let lib = "pub mod error { pub enum ParseError { Empty } }
+                   pub use error::ParseError;
+                   pub type Res<T> = Result<T, ParseError>;
+                   pub type Bytes = Vec<u8>;";
+        let sig = model(lib, "fn f(b: Bytes) -> Res<u64> {}").unwrap();
+        assert_eq!(
+            sig.inputs[0].ty,
+            Ty::Vec {
+                of: Box::new(Ty::Prim { name: "u8".into() })
+            }
+        );
+        assert_eq!(
+            sig.output,
+            Ty::Result {
+                ok: Box::new(Ty::Prim { name: "u64".into() }),
+                err: Box::new(Ty::User {
+                    path: "crate::ParseError".into()
+                })
+            }
+        );
+        assert!(sig.output.any(&|t| matches!(t, Ty::User { .. })));
+        assert!(!sig.inputs[0].ty.any(&|t| matches!(t, Ty::User { .. })));
+    }
+
+    #[test]
+    fn what_cannot_be_modeled_says_why() {
+        let error = model("pub const N: usize = 4;", "fn f(a: [u8; N]) {}").unwrap_err();
+        assert!(error.contains("not a literal"), "{error}");
+        let error = model(
+            "pub mod a { pub struct Id(pub u8); } pub mod b { pub struct Id(pub u8); }",
+            "fn f(id: Id) {}",
+        )
+        .unwrap_err();
+        assert!(error.contains("several types"), "{error}");
+    }
+}

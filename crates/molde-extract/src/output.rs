@@ -564,6 +564,31 @@ fn write(out: &Path, path: &Path, text: &str) -> Result<(), ExtractError> {
     fs::write(&full, text).map_err(io)
 }
 
+/// A copy of the target crate as it is, for the differential harness (SPEC.md §5.4): `src/`, the
+/// build script and the lockfile, with the manifest rewritten as for the blank crate so that it
+/// builds on its own anywhere, but nothing else changed. `out` must not exist or be empty.
+pub fn original_crate(root: &Path, out: &Path) -> Result<(), ExtractError> {
+    prepare_output(out)?;
+    let manifest_path = PathBuf::from("Cargo.toml");
+    let mut manifest = read_manifest(root, &manifest_path)?;
+    for file in walk(root, Path::new("src"))? {
+        copy(root, out, &file)?;
+    }
+    if let Some(build) = build_script(root, &manifest) {
+        copy(root, out, &build)?;
+    }
+    let lock = PathBuf::from("Cargo.lock");
+    if root.join(&lock).is_file() {
+        copy(root, out, &lock)?;
+    }
+    rewrite_manifest(&mut manifest, Blindness::L2, None);
+    write(
+        out,
+        &manifest_path,
+        &manifest_text(manifest, &manifest_path)?,
+    )
+}
+
 fn copy(root: &Path, out: &Path, path: &Path) -> Result<(), ExtractError> {
     let target = out.join(path);
     if let Some(parent) = target.parent() {
@@ -1003,5 +1028,37 @@ name = "it"
         let empty = dir.path().join("new");
         prepare_output(&empty).unwrap();
         assert!(empty.is_dir());
+    }
+
+    #[test]
+    fn the_original_is_copied_unchanged_but_builds_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        fs::create_dir_all(r.join("src/inner")).unwrap();
+        fs::create_dir_all(r.join("tests")).unwrap();
+        fs::write(
+            r.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lints.rust]\nunsafe_code = \"deny\"\n",
+        )
+        .unwrap();
+        let lib = "// planted\npub fn f() -> u8 { 1 }\n#[cfg(test)]\nmod tests {}\n";
+        fs::write(r.join("src/lib.rs"), lib).unwrap();
+        fs::write(r.join("src/inner/data.txt"), "data").unwrap();
+        fs::write(r.join("tests/it.rs"), "").unwrap();
+        let out = tempfile::tempdir().unwrap();
+        original_crate(r, out.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(out.path().join("src/lib.rs")).unwrap(),
+            lib
+        );
+        assert!(out.path().join("src/inner/data.txt").is_file());
+        assert!(!out.path().join("tests").exists());
+        let manifest = fs::read_to_string(out.path().join("Cargo.toml")).unwrap();
+        assert!(manifest.contains("[workspace]"), "{manifest}");
+        assert!(!manifest.contains("lints"), "{manifest}");
+        assert!(matches!(
+            original_crate(r, out.path()),
+            Err(ExtractError::OutputNotEmpty { .. })
+        ));
     }
 }

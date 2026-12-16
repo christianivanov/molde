@@ -2,7 +2,7 @@
 
 use anyhow::{Context, bail};
 use molde_core::run::{RunLayout, RunManifest, TargetInfo, Toolchain};
-use molde_extract::{BlankOptions, ExtractReport, blank_crate};
+use molde_extract::{BlankOptions, ExtractReport, blank_crate, original_crate};
 use time::OffsetDateTime;
 
 use crate::runs::{crate_name, git_commit, load_config, version_of};
@@ -29,6 +29,7 @@ pub fn extract() -> anyhow::Result<()> {
 
     let options = BlankOptions::from_config(&config)?;
     let blank = blank_crate(&root, &layout.blank(), &layout.hidden_tests(), &options)?;
+    original_crate(&root, &layout.original())?;
     let report = ExtractReport::new(&blank);
     let json = serde_json::to_string_pretty(&report)?;
     std::fs::write(layout.extract_json(), json + "\n")

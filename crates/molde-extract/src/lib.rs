@@ -17,6 +17,7 @@ mod output;
 mod report;
 mod rewrite;
 mod select;
+mod signature;
 mod source;
 mod split;
 
@@ -24,11 +25,14 @@ pub use blank::{BlankReason, FnAction, FnChange};
 pub use eligibility::{ProblemKind, TypeProblem};
 pub use glob::{FnFilter, PathGlob};
 pub use obfuscate::{NEW_CRATE_NAME, RenameMap};
-pub use output::{BlankCrate, BlankOptions, HIDDEN_MANIFEST, blank_crate, doctests_as_tests};
+pub use output::{
+    BlankCrate, BlankOptions, HIDDEN_MANIFEST, blank_crate, doctests_as_tests, original_crate,
+};
 pub use report::{
     ChangeAction, ChangeEntry, EXTRACT_FILE, EXTRACT_SCHEMA_VERSION, ExtractReport, TargetEntry,
 };
 pub use select::{Eligibility, Site, SkipReason, Target, TargetKind, select};
+pub use signature::{FnSignature, Param, Ty};
 pub use source::{CrateSource, ModuleSource};
 pub use split::{HIDDEN_SCHEMA_VERSION, HiddenManifest, HiddenTest, TestCase, TestGroup};
 

@@ -6,6 +6,7 @@
 //! - `2`: usage or configuration error
 //! - `3`: calibration failed, results are untrusted
 
+mod diff;
 mod extract;
 mod rebuild;
 mod runs;
@@ -55,7 +56,11 @@ enum Command {
     /// Run the identity and sensitivity checks
     Calibrate,
     /// Run the differential harness
-    Diff,
+    Diff {
+        /// The run to compare, such as 2026-12-13T01-50-00Z (default: the latest)
+        #[arg(long)]
+        run: Option<String>,
+    },
     /// Classify divergences into gaps
     Classify,
     /// Propose tests that close the gaps
@@ -93,9 +98,11 @@ impl Command {
     /// The SPEC.md §12 task that implements this command, if one is scheduled.
     fn task(&self) -> Option<&'static str> {
         match self {
-            Command::Extract | Command::Rebuild { .. } | Command::Init { .. } => None,
+            Command::Extract
+            | Command::Rebuild { .. }
+            | Command::Init { .. }
+            | Command::Diff { .. } => None,
             Command::Calibrate => Some("T3.5"),
-            Command::Diff => Some("T3.1"),
             Command::Classify => Some("T4.2"),
             Command::Report { .. } => Some("T4.3"),
             Command::Propose { .. } => Some("T5.1"),
@@ -120,6 +127,7 @@ fn main() -> ExitCode {
             run,
             allow_unsandboxed,
         }),
+        Command::Diff { run } => diff::diff(&diff::Options { run }),
         other => {
             let task = other
                 .task()

@@ -1,5 +1,5 @@
-//! `molde extract` and `molde rebuild` end to end on the fixtures, with the mock agent
-//! (SPEC.md §12, T2.2). No LLM, no network.
+//! `molde extract`, `molde rebuild` and `molde diff` end to end on the fixtures, with the mock
+//! agent (SPEC.md §12, T2.2, T3.1). No LLM; `molde diff` fetches proptest the first time.
 
 #![allow(clippy::unwrap_used)]
 
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use molde_core::run::{REBUILD_RECORD, RUNS_DIR, RebuildStatus, RunManifest};
+use serde_json::Value;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -270,4 +271,107 @@ fn rebuilds_in_docker() {
         assert!(run.join("rebuilds").join(id).join("src/lib.rs").is_file());
         assert!(!run.join("rebuilds").join(id).join("target").exists());
     }
+
+    // The harness runs in the offline execution sandbox, with its dependencies vendored.
+    ok(dir.path(), &["diff"]);
+    assert!(run.join("harness-vendor/proptest").is_dir());
+    assert_eq!(diverging_in(&run, "crate::median"), ["r01", "r03", "r04"]);
+}
+
+/// The rebuilds that diverge from the original on `function`, from the run's `diff.json`.
+fn diverging_in(run: &Path, function: &str) -> Vec<String> {
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("diff.json")).unwrap()).unwrap();
+    let target = report["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["path"] == function)
+        .unwrap();
+    assert!(target.get("skipped").is_none(), "{target}");
+    let pairs = target["pairs"].as_array().unwrap();
+    assert_eq!(pairs.len(), 5, "{target}");
+    pairs
+        .iter()
+        .filter(|p| p["outcome"] != "agree")
+        .map(|p| p["rebuild"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// `molde diff` after the mock rebuilds: the rebuilds that diverge on `function`.
+fn diff(name: &str, function: &str) -> Vec<String> {
+    let dir = target(name, "");
+    ok(dir.path(), &["extract"]);
+    ok(dir.path(), &["rebuild"]);
+    let output = ok(dir.path(), &["diff"]);
+    assert!(output.contains("rebuilds diverge"), "{output}");
+    let run = run_dir(dir.path());
+    assert!(run.join("original/src/lib.rs").is_file());
+    assert!(run.join("harness/src/main.rs").is_file());
+    diverging_in(&run, function)
+}
+
+// The planted gaps (fixtures/README.md), found by the harness.
+
+#[test]
+fn slug_diff() {
+    // Non-ASCII dropped, transliterated or kept; two rebuilds treat it as a separator.
+    assert_eq!(diff("slug", "crate::slugify"), ["r01", "r02", "r03"]);
+}
+
+#[test]
+fn stats_diff() {
+    // The lower and the upper middle, and an average that panics on NaN.
+    assert_eq!(diff("stats", "crate::median"), ["r01", "r03", "r04"]);
+}
+
+#[test]
+fn range_diff() {
+    // lo > hi: swap, panic, return lo twice; one rebuild does what the original does.
+    assert_eq!(
+        diff("range", "crate::clamp_range"),
+        ["r00", "r01", "r02", "r03"]
+    );
+}
+
+#[test]
+fn tight_diff() {
+    assert!(diff("tight", "crate::add").is_empty());
+}
+
+#[test]
+fn buggy_diff() {
+    // Every rebuild applies the 400-year rule the original misses.
+    assert_eq!(
+        diff("buggy", "crate::is_leap"),
+        ["r00", "r01", "r02", "r03", "r04"]
+    );
+}
+
+#[test]
+fn overfit_diff() {
+    // The rebuild that hardcodes the test inputs.
+    assert_eq!(diff("overfit", "crate::fizz"), ["r04"]);
+}
+
+#[test]
+fn dur_diff_waits_for_crate_types() {
+    let dir = target("dur", "");
+    ok(dir.path(), &["extract"]);
+    ok(dir.path(), &["rebuild"]);
+    let output = ok(dir.path(), &["diff"]);
+    assert!(
+        output.contains("crate::parse_duration: skipped: it uses types of the crate"),
+        "{output}"
+    );
+    // Nothing to build.
+    assert!(!run_dir(dir.path()).join("harness").exists());
+}
+
+#[test]
+fn diff_needs_successful_rebuilds() {
+    let dir = target("tight", "");
+    ok(dir.path(), &["extract"]);
+    let err = fails(dir.path(), &["diff"]);
+    assert!(err.contains("run `molde rebuild` first"), "{err}");
 }

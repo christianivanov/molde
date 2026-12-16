@@ -34,7 +34,11 @@ differences on structured inputs.
 
 *Proposal:* seed the generators with the literals in the visible tests (a dictionary), and mutate them. Report, per
 function, the share of generated inputs that reach an `Ok`/non-trivial path in the original.
-*Decide by:* T3.1.
+*Partly done in T3.1:* the generators are no longer uniform. Strings are mostly printable ASCII, sometimes any
+Unicode, sometimes a mix; integers mix uniform values, small ones (−1000..=1000) and the extremes (0, `MIN`, `MAX`).
+On the fixtures, uniform `u32` missed the `buggy` gap (multiples of 400) in one rebuild out of five; `0` now finds it
+at once. The dictionary of test literals waits for the calibration, which can measure whether it is needed.
+*Decide by:* T3.5.
 
 ### Q4. Rebuilds are not really independent — §5.3, §5.5
 
@@ -57,25 +61,6 @@ with the full suite visible, using the hidden-split pass only for overfit detect
 *Decide by:* T4.3.
 
 ## Feasibility
-
-### Q6. Cargo may reject several path dependencies with the same package name — §5.4
-
-The harness depends on `orig`, `r00`, `r01`, … all with `package = "<crate>"` and the same version. Cargo is likely to
-fail with a lockfile package collision (not yet verified).
-
-*Proposal:* rewrite `package.name` in each copy (`<crate>_orig`, `<crate>_r00`, …) and adjust `[lib] name`. Check
-`links` and `build.rs` too.
-*Decide by:* T3.1. Verify with a 10-minute experiment first.
-
-### Q7. `catch_unwind` cannot catch every failure — §5.4.2
-
-A stack overflow, an out-of-memory abort or `panic = "abort"` kills the whole process, and a hung thread cannot be
-killed. One bad rebuild would take down the run.
-
-*Proposal:* run each (function, rebuild) batch in a child process. A crash is a new observation (`Crash`), a deadline is
-`Timeout`, and the supervisor restarts the worker and continues. Extends the `Observation` enum. [ADR-002](adr/002-proptest-engine.md)
-sketches how this interacts with shrinking.
-*Decide by:* T3.1.
 
 ## Process
 
@@ -131,6 +116,24 @@ flag such targets in the report. Look at how common it is in the benchmark crate
 *Decide by:* T4.3.
 
 ## Resolved
+
+### Q6. Cargo may reject several path dependencies with the same package name — §5.4
+
+*Verified in T3.1:* it does ("two packages named `calc` in this workspace", from copies under the harness
+directory). *Decision:* each copy in the harness gets the package name `molde-<id>` (`molde-orig`, `molde-r00`, ...)
+and `[lib] name` set to the library name it had, so its code and its paths are unchanged; its own `[workspace]` and
+lockfile are dropped. Not handled: a `links` key (two copies of a crate that links a native library would conflict)
+and build scripts that read `CARGO_PKG_NAME`. None of the fixtures has either; revisit if a benchmark crate does.
+
+### Q7. `catch_unwind` cannot catch every failure — §5.4.2
+
+*Decision (T3.1):* every (function, rebuild) pair runs in a process of its own, and molde supervises it from outside.
+Inside, each call runs in a thread with a deadline (`timeout_ms`): a panic ends the thread and is observed as `Panic`,
+a call past its deadline is `Timeout` and its thread is left behind; past four hung calls the pair stops as
+`aborted`. Before each call the harness writes the side and the input to a progress file, so a process that dies (a
+stack overflow, an abort, `process::exit`) becomes a `crash` outcome naming the call and its input. A crash ends its
+pair, not the run: other pairs are other processes. Restarting the pair after a crash, to keep looking past that
+input, is left for later.
 
 ### Q10. Private helpers referenced by unit tests — §5.1.3
 
@@ -453,6 +456,39 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
 - **Still to verify with a real credential** (with T2.3's checks): one real rebuild of a fixture, with its cost
   compared to the console's, and that requests with `effort` and top-level `cache_control` are accepted as sent.
   The path to the API is checked with an invalid key (an ignored test): TLS, headers and the 401 handling.
+
+### Choices made in T3.1 where the spec was silent — §5.4, ADR-002
+
+- **Signatures in `extract.json`.** Each eligible target gets `signature`: its argument and result types in a small
+  model (primitives, `String`, `str`, slices, references, `Vec`, `Option`, `Result`, tuples, arrays, the four maps
+  and sets, and crate types by public path), with aliases expanded. `molde diff` reads it instead of parsing the
+  crate again. An eligible type that cannot be modeled (an array length that is not a literal, two types with the
+  same name) gets `signature_error` instead.
+- **What T3.1 exercises:** targets whose types are all standard. A function that uses a crate type is skipped with
+  "supported from T3.3" (so the `dur` fixture waits), as is one with a reference inside another type in an argument
+  (`Option<&str>`, `Vec<&str>`). References at the top of an argument (`&str`, `&[T]`, `&T`) are generated as owned
+  values and lent. A result may borrow from the arguments.
+- **The original** is copied into `original/` in the run directory at extraction (`src/`, the build script, the
+  lockfile, the manifest made standalone), so the harness compares against the code that was extracted. A run made
+  before T3.1 copies the target as it is at `molde diff` time, with a warning.
+- **The harness directory is self-contained**: `harness/crates/orig` and `harness/crates/rNN` are copies, so the whole
+  directory is the sandbox's workspace. Each copy is renamed `molde-<id>` (Q6).
+- **Profile:** the dev profile at `opt-level = 1`. Overflow checks and debug assertions stay on, as when the visible
+  tests ran: an original that panics on overflow and a rebuild that wraps are a divergence.
+- **Observations and comparison.** A returned value is rendered as canonical text (a trait in the harness, `Debug`
+  for leaves, hash maps and sets sorted by their text) and compared as text. So every `NaN` equals every other, and
+  `-0.0` differs from `0.0`; normalizers that relax this are T3.4. Two panics agree whatever their messages; two
+  timeouts agree.
+- **One property per pair, as ADR-002 says, without shrinking yet** (`max_shrink_iters = 0`): the first divergence
+  found is reported. The generator is seeded per pair from the run's seed, the function path and the rebuild id
+  (FNV-1a, then SplitMix64 into ChaCha's 32 bytes), so a pair finds the same input every time.
+- **Output:** `diff.json`, a schema-versioned report with each target's skip reason or its pairs (cases run, hung
+  calls, and `agree`, `diverge` with the input and both observations, `crash` or `aborted`). `divergences.jsonl`
+  comes with shrinking in T3.2. Only rebuilds that passed their visible tests take part.
+- **Execution sandbox.** With Docker, the harness's dependencies (proptest and the crate's) are vendored on the host
+  into `harness-vendor/` and mounted read-only, and the container has no network. With `none`, `cargo fetch` runs
+  on the host first. The local backend now reports a process killed by a signal as exit code 128 + signal, as the
+  sandbox's contract says and as Docker does; before, it was reported as a timeout.
 
 ### License — §16
 

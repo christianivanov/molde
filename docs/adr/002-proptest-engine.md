@@ -58,6 +58,13 @@ Use **proptest** for generation and shrinking in the generated harness.
 - **Per-pair runs cost more than one joint run.** With N rebuilds the harness runs N properties per function. This is
   accepted: the budget per function (`cases_per_fn`) is per pair, and N is small (default 5).
 
+## Built in T3.1
+
+The harness follows this decision: one property per pair, `TestRunner::new_with_rng` with a ChaCha `TestRng` seeded
+per pair, failure persistence off, proptest pinned at 1.12.0. Shrinking is off until T3.2. The supervised worker is a
+process per pair, watched by molde (OPEN_QUESTIONS Q7, resolved). Generated types need `Clone` and `Debug`; the
+standard types the harness supports so far have both, and crate types come in T3.3.
+
 ## Alternatives considered
 
 - **quickcheck.** Simpler, but shrinking is per type rather than integrated, which gives worse minimal inputs for

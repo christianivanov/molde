@@ -343,6 +343,11 @@ impl RunLayout {
         self.root.join("blank")
     }
 
+    /// The target crate as it was extracted, for the harness. Never copied into a rebuild sandbox.
+    pub fn original(&self) -> PathBuf {
+        self.root.join("original")
+    }
+
     /// Hidden tests. Never copied into a sandbox.
     pub fn hidden_tests(&self) -> PathBuf {
         self.root.join("hidden_tests")
@@ -369,6 +374,11 @@ impl RunLayout {
 
     pub fn harness(&self) -> PathBuf {
         self.root.join("harness")
+    }
+
+    /// What the harness observed, pair by pair.
+    pub fn diff_json(&self) -> PathBuf {
+        self.root.join("diff.json")
     }
 
     pub fn divergences(&self) -> PathBuf {

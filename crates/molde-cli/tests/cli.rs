@@ -53,7 +53,7 @@ fn missing_subcommand_is_a_usage_error() {
 
 #[test]
 fn unimplemented_command_exits_with_usage_code() {
-    let out = molde(&["diff"]);
+    let out = molde(&["calibrate"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("not implemented yet"));
 }
