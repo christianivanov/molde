@@ -90,6 +90,13 @@ Implementing the `docker` backend refined three points (details in
   The sandbox's wall-clock budget bounds every command, and the container restarts after each one, so no process
   outlives the command that started it.
 
+### Built in T2.4 (`ApiAgent`)
+
+As decided above: the loop runs in molde on the host, which holds the credential; every tool call runs in a rebuild
+sandbox started with `--network none`, so no rebuild sandbox for `ApiAgent` needs the egress proxy. The model's tools
+are molde's own (list, read, write and edit files, `cargo build`/`check`/`test`), and it may write only `.rs` files
+under `src/`. Details in [OPEN_QUESTIONS](../OPEN_QUESTIONS.md), "Choices made in T2.4".
+
 ### Backends
 
 - **`docker`** (default, Linux and macOS): as above.

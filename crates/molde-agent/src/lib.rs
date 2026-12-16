@@ -7,11 +7,13 @@
 //! - [`MockAgent`] replays pre-written rebuilds. Every molde test uses it; it never calls an LLM.
 //! - [`ClaudeCodeAgent`] runs the Claude Code CLI headless inside the rebuild sandbox, which
 //!   reaches only the API through an egress proxy.
-//! - `ApiAgent` (T2.4) is not built yet.
+//! - [`ApiAgent`] runs molde's own loop against the Anthropic API on the host, and runs the
+//!   model's tool calls in the rebuild sandbox, which has no network.
 //!
 //! An agent that runs code of its own puts its rebuild through [`restore`] before [`verify`]:
 //! tests and everything outside `src/` go back to how the agent found them.
 
+mod api;
 mod claude_code;
 mod guard;
 mod mock;
@@ -20,10 +22,13 @@ mod verify;
 
 use std::path::{Path, PathBuf};
 
-use molde_core::config::AgentSpec;
+use molde_core::config::{AgentSpec, ApiProvider};
 use molde_core::run::{RebuildStatus, TokenUsage};
 use molde_sandbox::{Sandbox, SandboxError};
 
+pub use api::{
+    ANTHROPIC_API_URL, API_VERSION, ApiAgent, ApiCredential, PRICES_AS_OF, Price, Usage,
+};
 pub use claude_code::{
     API_HOST, CLAUDE_CODE_VERSION, ClaudeCodeAgent, Credential, claude_code_image,
 };
@@ -83,6 +88,16 @@ pub enum AgentError {
          setup-token`, for a Claude subscription) or ANTHROPIC_API_KEY"
     )]
     NoCredential,
+    #[error(
+        "the api:anthropic agent needs an API credential: set ANTHROPIC_API_KEY (or \
+         ANTHROPIC_AUTH_TOKEN)"
+    )]
+    NoApiCredential,
+    #[error(
+        "molde has no price for the model `{0}`, so it cannot enforce max_cost_usd; use a model \
+         it knows"
+    )]
+    UnknownPrice(String),
     #[error("{0}")]
     Agent(String),
 }
@@ -100,6 +115,10 @@ pub fn agent_for(spec: &AgentSpec, target: &Path) -> Result<Box<dyn AgentBackend
     match spec {
         AgentSpec::Mock => Ok(Box::new(MockAgent::new(target.join(REBUILDS_DIR)))),
         AgentSpec::ClaudeCode => Ok(Box::new(ClaudeCodeAgent::from_env()?)),
+        AgentSpec::Api {
+            provider: ApiProvider::Anthropic,
+            model,
+        } => Ok(Box::new(ApiAgent::from_env(model)?)),
         other => Err(AgentError::NotImplemented(other.to_string())),
     }
 }

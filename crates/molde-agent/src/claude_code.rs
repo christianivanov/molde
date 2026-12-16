@@ -236,7 +236,7 @@ impl AgentBackend for ClaudeCodeAgent {
 
 /// How long the CLI may run: what is left of the wall-clock budget, less a reserve for molde's
 /// own verification (two `cargo` commands), at most a third of it.
-fn agent_time(remaining: Duration, test_timeout: Duration) -> Duration {
+pub(crate) fn agent_time(remaining: Duration, test_timeout: Duration) -> Duration {
     remaining.saturating_sub((test_timeout * 2).min(remaining / 3))
 }
 

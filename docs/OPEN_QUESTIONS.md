@@ -415,6 +415,45 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   session; the `subtype`/`terminal_reason` values for the turn and budget limits; a real rebuild of a fixture,
   with its cost. `molde cost` (Q12) is not done.
 
+### Choices made in T2.4 where the spec was silent — §5.3, §9, ADR-003
+
+- **Anthropic only.** §5.3 says "Anthropic first, OpenAI-compatible second", and T2.4 names Anthropic.
+  `api:anthropic:<model>` works; `api:openai:<model>` is still refused as not implemented.
+- **Raw HTTP.** There is no official Anthropic SDK for Rust, so `ApiAgent` calls `POST /v1/messages` itself
+  (`ureq`, rustls), with `anthropic-version: 2026-10-21`. The credential is `ANTHROPIC_API_KEY`, or
+  `ANTHROPIC_AUTH_TOKEN` as a bearer token; `ANTHROPIC_BASE_URL` moves the endpoint. A Claude subscription token
+  (`CLAUDE_CODE_OAUTH_TOKEN`) is for Claude Code and does not work here. 429, 5xx and 529 are retried twice,
+  honoring `retry-after`. A refused credential, or any API error on the first turn, stops `molde rebuild`, since every
+  rebuild would fail the same way; a failure after the first turn ends that rebuild only, with the reason in its
+  summary.
+- **Tools.** The model gets five custom tools with strict schemas: `list_files`, `read_file`, `write_file`,
+  `edit_file` (replace one exact occurrence) and `cargo` (`build`, `check` or `test`, with extra arguments, except
+  `+toolchain`, `--config`, `-Z`, `--manifest-path` and `--target-dir`). It may write only `.rs` files under `src/`;
+  other calls get an error back and the loop goes on. molde runs every call in the rebuild sandbox, which has no
+  network, and still runs `restore` afterwards, because a source file's own tests could be edited. Cargo's output is
+  cut to 8 KiB of stderr and 8 KiB of stdout, keeping the start and the end of each.
+- **The hard cost stop.** molde prices every response from its `usage` (input, cache writes, cache reads, output)
+  with a price table dated 2026-11-03. Before each request it bounds the cost: the prompt priced as if all of it were
+  written to the cache, plus `max_tokens` of output, and `max_tokens` is cut to what the rest of `max_cost_usd` pays
+  for (at most 16,000, since requests are not streamed). Below 1,024 affordable output tokens, it sends nothing more
+  and the rebuild is `budget_exhausted`. The prompt's size is estimated as the previous response's prompt and output
+  plus one token per two bytes added since, which overestimates for code and prose. A model with no entry in the
+  table is refused (`ApiAgent::with_price` takes a price by hand), since the stop could not be enforced. The turn
+  limit counts requests. `max_tokens` in `RebuildTask` (unused by the config so far) caps prompt plus output tokens
+  over the rebuild.
+- **Request settings.** Every rebuild starts from an empty conversation. Responses go back unchanged, thinking blocks
+  included. The conversation is cached with top-level `cache_control`. `thinking` is left out (adaptive by default on
+  current models); `effort` is `high` on models that take it; no `temperature` or seed is sent (API version
+  2026-10-21 rejects sampling parameters), so the per-rebuild seed is unused and independence rests on separate
+  conversations.
+- **Refusals are outcomes, with no fallback model.** The API can answer `stop_reason: "refusal"`, and can retry on
+  another model when asked to (`fallbacks`). molde does not ask: a rebuild written by another model than the one
+  configured would be misattributed in the report. A refusal ends the rebuild, and its summary says so; the summary
+  also notes if the API reports another model than the one requested.
+- **Still to verify with a real credential** (with T2.3's checks): one real rebuild of a fixture, with its cost
+  compared to the console's, and that requests with `effort` and top-level `cache_control` are accepted as sent.
+  The path to the API is checked with an invalid key (an ignored test): TLS, headers and the 401 handling.
+
 ### License — §16
 
 `LICENSE` in the repository is Apache-2.0, and the crates declare `license = "Apache-2.0"`. Changing to AGPL-3.0 later

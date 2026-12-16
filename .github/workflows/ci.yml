@@ -60,5 +60,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # These tests need a Docker daemon and pull the `rust` image, so `cargo test` skips them.
-      # molde-agent's builds the Claude Code image and reaches the API with an invalid key only.
+      # molde-agent's build the Claude Code image, run ApiAgent's tools in an offline sandbox, and reach
+      # the API with an invalid key only.
       - run: cargo test -p molde-sandbox -p molde-agent -p molde-cli --locked -- --ignored

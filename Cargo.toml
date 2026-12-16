@@ -30,6 +30,7 @@ tempfile = "3.27"
 thiserror = "2.0"
 time = { version = "0.3", features = ["formatting", "macros", "parsing", "serde"] }
 toml = "1.2"
+ureq = "3.6"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
