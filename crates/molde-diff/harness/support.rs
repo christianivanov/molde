@@ -9,10 +9,11 @@
 //!
 //! Each case calls the original and the rebuild on the same generated input, each in a thread
 //! of its own with a deadline, and compares what they did: returned a value (rendered by
-//! [`Observe`]), panicked, or did not finish in time. The first case where they differ ends the
-//! run. Before each call, the input and the side are written to the progress file, so that if
-//! the process dies (a stack overflow, an abort), molde knows which call killed it. The last
-//! line on stdout is the result, as JSON.
+//! [`Observe`]), panicked, or did not finish in time. When they differ, proptest shrinks the
+//! input to a minimal one, the divergence is printed as a JSON line, and the search goes on
+//! with a new seed until the pair's cases are spent (ADR-002). Before each call, the side and
+//! the input are written to the progress file, so that if the process dies (a stack overflow,
+//! an abort), molde knows which call killed it. The last line on stdout sums up the pair.
 
 #![allow(dead_code)]
 
@@ -28,6 +29,12 @@ use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestError, Test
 
 /// Hung calls tolerated in one run. Each leaves a thread behind, which may keep a core busy.
 const MAX_HUNG: u32 = 4;
+/// Most distinct divergences reported per pair.
+const MAX_DIVERGENCES: usize = 8;
+/// Most searches per pair: each one ends at a divergence.
+const MAX_ROUNDS: u32 = 32;
+/// Most shrinking steps per divergence.
+const MAX_SHRINK_ITERS: u32 = 1024;
 /// Stack size of the threads that run calls.
 const STACK: usize = 16 * 1024 * 1024;
 
@@ -208,6 +215,192 @@ tuple!(A B C D E F G H I J);
 tuple!(A B C D E F G H I J K);
 tuple!(A B C D E F G H I J K L);
 
+/// Writes a value as JSON, following serde's conventions where JSON allows: `()` and `None` are
+/// `null`, `Some(v)` is `v`, `Ok(v)` is `{"Ok": v}`, tuples and arrays are arrays. Maps are
+/// arrays of `[key, value]` pairs, since keys need not be strings; hash maps and sets are sorted
+/// by their text. Floats that JSON cannot hold are strings: `"NaN"`, `"inf"`, `"-inf"`.
+pub trait Json {
+    fn json(&self, out: &mut String);
+}
+
+/// The JSON text of a value.
+pub fn to_json<T: Json + ?Sized>(value: &T) -> String {
+    let mut out = String::new();
+    value.json(&mut out);
+    out
+}
+
+macro_rules! json_number {
+    ($($t:ty),*) => {$(
+        impl Json for $t {
+            fn json(&self, out: &mut String) {
+                let _ = write!(out, "{self}");
+            }
+        }
+    )*};
+}
+
+json_number!(
+    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, bool
+);
+
+macro_rules! json_float {
+    ($($t:ty),*) => {$(
+        impl Json for $t {
+            fn json(&self, out: &mut String) {
+                if self.is_nan() {
+                    out.push_str("\"NaN\"");
+                } else if self.is_infinite() {
+                    out.push_str(if *self > 0.0 { "\"inf\"" } else { "\"-inf\"" });
+                } else {
+                    let _ = write!(out, "{self:?}");
+                }
+            }
+        }
+    )*};
+}
+
+json_float!(f32, f64);
+
+impl Json for char {
+    fn json(&self, out: &mut String) {
+        out.push_str(&json_string(&self.to_string()));
+    }
+}
+
+impl Json for str {
+    fn json(&self, out: &mut String) {
+        out.push_str(&json_string(self));
+    }
+}
+
+impl Json for String {
+    fn json(&self, out: &mut String) {
+        out.push_str(&json_string(self));
+    }
+}
+
+impl Json for () {
+    fn json(&self, out: &mut String) {
+        out.push_str("null");
+    }
+}
+
+impl<T: Json + ?Sized> Json for &T {
+    fn json(&self, out: &mut String) {
+        (**self).json(out);
+    }
+}
+
+fn json_array(items: impl IntoIterator<Item = String>, out: &mut String) {
+    out.push('[');
+    out.push_str(&items.into_iter().collect::<Vec<_>>().join(","));
+    out.push(']');
+}
+
+impl<T: Json> Json for [T] {
+    fn json(&self, out: &mut String) {
+        json_array(self.iter().map(|v| to_json(v)), out);
+    }
+}
+
+impl<T: Json, const N: usize> Json for [T; N] {
+    fn json(&self, out: &mut String) {
+        json_array(self.iter().map(|v| to_json(v)), out);
+    }
+}
+
+impl<T: Json> Json for Vec<T> {
+    fn json(&self, out: &mut String) {
+        json_array(self.iter().map(|v| to_json(v)), out);
+    }
+}
+
+impl<T: Json> Json for Option<T> {
+    fn json(&self, out: &mut String) {
+        match self {
+            None => out.push_str("null"),
+            Some(v) => v.json(out),
+        }
+    }
+}
+
+impl<T: Json, E: Json> Json for Result<T, E> {
+    fn json(&self, out: &mut String) {
+        match self {
+            Ok(v) => {
+                out.push_str("{\"Ok\":");
+                v.json(out);
+            }
+            Err(e) => {
+                out.push_str("{\"Err\":");
+                e.json(out);
+            }
+        }
+        out.push('}');
+    }
+}
+
+impl<K: Json, V: Json, S> Json for HashMap<K, V, S> {
+    fn json(&self, out: &mut String) {
+        let mut pairs: Vec<String> = self
+            .iter()
+            .map(|(k, v)| format!("[{},{}]", to_json(k), to_json(v)))
+            .collect();
+        pairs.sort();
+        json_array(pairs, out);
+    }
+}
+
+impl<K: Json, V: Json> Json for BTreeMap<K, V> {
+    fn json(&self, out: &mut String) {
+        json_array(
+            self.iter()
+                .map(|(k, v)| format!("[{},{}]", to_json(k), to_json(v))),
+            out,
+        );
+    }
+}
+
+impl<T: Json, S> Json for HashSet<T, S> {
+    fn json(&self, out: &mut String) {
+        let mut items: Vec<String> = self.iter().map(|v| to_json(v)).collect();
+        items.sort();
+        json_array(items, out);
+    }
+}
+
+impl<T: Json> Json for BTreeSet<T> {
+    fn json(&self, out: &mut String) {
+        json_array(self.iter().map(|v| to_json(v)), out);
+    }
+}
+
+macro_rules! json_tuple {
+    ($($name:ident)+) => {
+        impl<$($name: Json),+> Json for ($($name,)+) {
+            #[allow(non_snake_case)]
+            fn json(&self, out: &mut String) {
+                let ($($name,)+) = self;
+                json_array([$(to_json($name)),+], out);
+            }
+        }
+    };
+}
+
+json_tuple!(A);
+json_tuple!(A B);
+json_tuple!(A B C);
+json_tuple!(A B C D);
+json_tuple!(A B C D E);
+json_tuple!(A B C D E F);
+json_tuple!(A B C D E F G);
+json_tuple!(A B C D E F G H);
+json_tuple!(A B C D E F G H I);
+json_tuple!(A B C D E F G H I J);
+json_tuple!(A B C D E F G H I J K);
+json_tuple!(A B C D E F G H I J K L);
+
 /// What one call did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Obs {
@@ -316,7 +509,11 @@ pub struct Run {
     pub seed: u64,
     pub timeout: Duration,
     pub progress: PathBuf,
+    /// Cases run so far, shrinking steps left out.
+    ran: Cell<u32>,
     hung: Cell<u32>,
+    /// The divergence lines printed so far.
+    found: RefCell<Vec<String>>,
 }
 
 impl Run {
@@ -326,7 +523,9 @@ impl Run {
             seed,
             timeout,
             progress,
+            ran: Cell::new(0),
             hung: Cell::new(0),
+            found: RefCell::new(Vec::new()),
         }
     }
 
@@ -361,13 +560,46 @@ impl Run {
         }
     }
 
-    fn mark(&self, side: &str, input: &str) {
-        let _ = std::fs::write(&self.progress, format!("{side}\n{input}"));
+    /// The divergence lines printed so far.
+    pub fn divergences(&self) -> Vec<String> {
+        self.found.borrow().clone()
     }
 
-    fn rng(&self) -> TestRng {
-        // SplitMix64, to spread the seed over the 32 bytes ChaCha takes.
-        let mut state = self.seed;
+    /// Notes the call about to be made, for molde to read if the process dies during it: the
+    /// side, the counts so far, the input (`Debug`, then JSON) and, before the rebuild's call,
+    /// what the original did.
+    fn mark(&self, side: &str, shown: &str, json: &str, original: Option<&Obs>) {
+        let original = original.map(Obs::json).unwrap_or_default();
+        let _ = std::fs::write(
+            &self.progress,
+            format!(
+                "{side}\n{} {}\n{shown}\n{json}\n{original}",
+                self.ran.get(),
+                self.hung.get()
+            ),
+        );
+    }
+
+    /// Calls both sides on `input`.
+    fn both<V: Debug + Json>(
+        &self,
+        input: &V,
+        orig: &impl Fn(&V) -> Obs,
+        rebuild: &impl Fn(&V) -> Obs,
+    ) -> (Obs, Obs) {
+        let shown = format!("{input:?}");
+        let json = to_json(input);
+        self.mark("orig", &shown, &json, None);
+        let o = orig(input);
+        self.mark("rebuild", &shown, &json, Some(&o));
+        let r = rebuild(input);
+        (o, r)
+    }
+
+    /// The generator of search `round`: the pair's seed and the round, spread over the 32
+    /// bytes ChaCha takes (SplitMix64).
+    fn rng(&self, round: u32) -> TestRng {
+        let mut state = self.seed ^ u64::from(round).wrapping_mul(0xD1B5_4A32_D192_ED03);
         let mut bytes = [0u8; 32];
         for chunk in bytes.chunks_mut(8) {
             state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -380,8 +612,13 @@ impl Run {
         TestRng::from_seed(RngAlgorithm::ChaCha, &bytes)
     }
 
-    /// Compares the original and a rebuild on `cases` inputs from `strategy`. Returns the
-    /// result line.
+    /// Compares the original and a rebuild on up to `cases` inputs from `strategy`. Prints each
+    /// distinct minimal divergence as it is found, and returns the summary line.
+    ///
+    /// Each search runs until a divergence or the end of the cases left; proptest then shrinks
+    /// the input, and the minimal input is run again on both sides, so its observations are
+    /// its own. A divergence where a call timed out is not shrunk, and ends the search: every
+    /// further attempt could hang another thread.
     pub fn pair<S>(
         &self,
         strategy: S,
@@ -390,57 +627,104 @@ impl Run {
     ) -> String
     where
         S: Strategy,
-        S::Value: Debug,
+        S::Value: Debug + Json,
     {
-        let config = Config {
-            cases: self.cases,
-            // Shrinking comes with T3.2: for now, the first divergence found is reported.
-            max_shrink_iters: 0,
-            failure_persistence: None,
-            ..Config::default()
-        };
-        let mut runner = TestRunner::new_with_rng(config, self.rng());
-        let ran = Cell::new(0u32);
-        let found: RefCell<Option<(String, Obs, Obs)>> = RefCell::new(None);
-        let too_many_hung = Cell::new(false);
-        let result = runner.run(&strategy, |input| {
-            ran.set(ran.get() + 1);
-            let shown = format!("{input:?}");
-            self.mark("orig", &shown);
-            let o = orig(&input);
-            self.mark("rebuild", &shown);
-            let r = rebuild(&input);
-            if self.hung.get() > MAX_HUNG {
-                too_many_hung.set(true);
-                return Err(TestCaseError::fail("too many hung calls"));
-            }
-            if o.agrees(&r) {
-                Ok(())
-            } else {
-                *found.borrow_mut() = Some((shown, o, r));
+        let mut left = self.cases;
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut stopped: Option<String> = None;
+        let mut round = 0;
+        while left > 0 && seen.len() < MAX_DIVERGENCES && round < MAX_ROUNDS {
+            let config = Config {
+                cases: left,
+                max_shrink_iters: MAX_SHRINK_ITERS,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            let mut runner = TestRunner::new_with_rng(config, self.rng(round));
+            let cases = Cell::new(0u32);
+            let failed = Cell::new(false);
+            let unshrinkable: RefCell<Option<(String, String, Obs, Obs)>> = RefCell::new(None);
+            let hung_out = Cell::new(false);
+            let result = runner.run(&strategy, |input| {
+                // Shrinking a timeout, or going on after too many hung calls: let it end.
+                if unshrinkable.borrow().is_some() || hung_out.get() {
+                    return Ok(());
+                }
+                if !failed.get() {
+                    cases.set(cases.get() + 1);
+                    self.ran.set(self.ran.get() + 1);
+                }
+                let (o, r) = self.both(&input, &orig, &rebuild);
+                if self.hung.get() > MAX_HUNG {
+                    hung_out.set(true);
+                    return Err(TestCaseError::fail("too many hung calls"));
+                }
+                let timed_out = o == Obs::Timeout || r == Obs::Timeout;
+                // While shrinking, an input that hangs is not a simpler case of the divergence.
+                if o.agrees(&r) || (failed.get() && timed_out) {
+                    return Ok(());
+                }
+                if !failed.get() {
+                    failed.set(true);
+                    if timed_out {
+                        *unshrinkable.borrow_mut() =
+                            Some((format!("{input:?}"), to_json(&input), o, r));
+                    }
+                }
                 Err(TestCaseError::fail("diverged"))
+            });
+            left = left.saturating_sub(cases.get().max(1));
+            if hung_out.get() {
+                stopped = Some(format!("more than {MAX_HUNG} calls did not return"));
+                break;
             }
-        });
-        let head = format!("{{\"cases\":{},\"hung\":{}", ran.get(), self.hung.get());
-        let found = found.into_inner();
-        match (result, found) {
-            _ if too_many_hung.get() => format!(
-                "{head},\"outcome\":\"aborted\",\"reason\":{}}}",
-                json_string(&format!("more than {MAX_HUNG} calls did not return"))
-            ),
-            (Ok(()), _) => format!("{head},\"outcome\":\"agree\"}}"),
-            (Err(TestError::Fail(..)), Some((input, o, r))) => format!(
-                "{head},\"outcome\":\"diverge\",\"input\":{},\"original\":{},\"rebuilt\":{}}}",
-                json_string(&input),
-                o.json(),
-                r.json()
-            ),
-            (Err(TestError::Fail(reason, _)), None) | (Err(TestError::Abort(reason)), _) => {
-                format!(
-                    "{head},\"outcome\":\"aborted\",\"reason\":{}}}",
-                    json_string(&reason.to_string())
-                )
+            let minimal = match result {
+                Ok(()) => break,
+                Err(TestError::Abort(reason)) => {
+                    stopped = Some(reason.to_string());
+                    break;
+                }
+                Err(TestError::Fail(_, minimal)) => minimal,
+            };
+            let unshrunk = unshrinkable.into_inner();
+            let timed_out = unshrunk.is_some();
+            let (shown, json, o, r, shrunk) = match unshrunk {
+                Some((shown, json, o, r)) => (shown, json, o, r, false),
+                None => {
+                    let (o, r) = self.both(&minimal, &orig, &rebuild);
+                    (format!("{minimal:?}"), to_json(&minimal), o, r, true)
+                }
+            };
+            // A minimal input that agrees when run again is nondeterminism, for calibration.
+            if !o.agrees(&r) && seen.insert(shown.clone()) {
+                let line = format!(
+                    "{{\"divergence\":{{\"input\":{},\"input_json\":{json},\"original\":{},\
+                     \"rebuilt\":{},\"shrunk\":{shrunk}}}}}",
+                    json_string(&shown),
+                    o.json(),
+                    r.json()
+                );
+                // Printed now, so that it outlives a crash later in the pair.
+                println!("{line}");
+                self.found.borrow_mut().push(line);
             }
+            // Each further hang would leave another thread behind.
+            if timed_out {
+                break;
+            }
+            round += 1;
+        }
+        let head = format!(
+            "{{\"cases\":{},\"hung\":{}",
+            self.ran.get(),
+            self.hung.get()
+        );
+        match stopped {
+            None => format!("{head},\"end\":\"completed\"}}"),
+            Some(reason) => format!(
+                "{head},\"end\":\"aborted\",\"reason\":{}}}",
+                json_string(&reason)
+            ),
         }
     }
 }

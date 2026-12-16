@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use molde_diff::{
-    Observation, Outcome, PairArgs, Planned, Side, Sizes, build, fetch_dependencies, generate,
+    End, Observation, PairArgs, Planned, Side, Sizes, build, fetch_dependencies, generate,
     pair_seed, plan, run_pair,
 };
 use molde_extract::{CrateSource, ExtractReport, FnFilter, TargetEntry, select};
@@ -139,71 +139,81 @@ fn the_harness_tells_rebuilds_apart() {
     // A verbatim copy agrees everywhere, the same number of cases every time.
     for (index, target) in targets.iter().enumerate() {
         let pair = run(&mut sandbox, index, "r00");
-        assert_eq!(pair.outcome, Outcome::Agree, "{}", target.path);
+        assert!(pair.divergences.is_empty(), "{}: {pair:?}", target.path);
+        assert_eq!(pair.end, End::Completed);
         assert_eq!(pair.cases, 300);
     }
 
-    // half: a value differs, on a negative odd number.
+    // half: values differ, on negative odd numbers, each divergence shrunk and reported once.
     let pair = run(&mut sandbox, 0, "r01");
-    let Outcome::Diverge {
-        input,
-        original: Observation::Value(o),
-        rebuilt: Observation::Value(r),
-    } = &pair.outcome
-    else {
-        panic!("{pair:?}")
-    };
-    let x: i32 = input.trim_matches(['(', ')', ',']).parse().unwrap();
-    assert!(x < 0 && x % 2 != 0, "{input}");
-    assert_eq!(o.parse::<i32>().unwrap(), x / 2);
-    assert_eq!(r.parse::<i32>().unwrap(), x >> 1);
-    // The same seed finds the same input.
+    assert_eq!(pair.end, End::Completed);
+    assert!(!pair.divergences.is_empty() && pair.divergences.len() <= 8);
+    let mut inputs = Vec::new();
+    for d in &pair.divergences {
+        let (Observation::Value(o), Observation::Value(r)) = (&d.original, &d.rebuilt) else {
+            panic!("{d:?}")
+        };
+        let x: i32 = d.input.trim_matches(['(', ')', ',']).parse().unwrap();
+        assert!(x < 0 && x % 2 != 0, "{}", d.input);
+        assert_eq!(d.input_json, serde_json::json!([x]));
+        assert_eq!(o.parse::<i32>().unwrap(), x / 2);
+        assert_eq!(r.parse::<i32>().unwrap(), x >> 1);
+        assert!(d.shrunk);
+        assert!(!inputs.contains(&x));
+        inputs.push(x);
+    }
+    // The same seed finds the same divergences.
     assert_eq!(run(&mut sandbox, 0, "r01"), pair);
 
     // first_word returns a reference into its input: it agrees.
-    assert_eq!(run(&mut sandbox, 1, "r01").outcome, Outcome::Agree);
+    assert!(run(&mut sandbox, 1, "r01").divergences.is_empty());
 
     // add: the original panics on overflow, the rebuild wraps.
     let pair = run(&mut sandbox, 2, "r01");
-    let Outcome::Diverge {
-        original, rebuilt, ..
-    } = &pair.outcome
-    else {
-        panic!("{pair:?}")
-    };
+    let d = &pair.divergences[0];
     assert!(
-        matches!(original, Observation::Panic(Some(m)) if m.contains("overflow")),
-        "{original:?}"
+        matches!(&d.original, Observation::Panic(Some(m)) if m.contains("overflow")),
+        "{d:?}"
     );
-    assert!(matches!(rebuilt, Observation::Value(_)), "{rebuilt:?}");
+    assert!(matches!(d.rebuilt, Observation::Value(_)), "{d:?}");
+    let sum: u32 = d
+        .input_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap() as u32)
+        .sum();
+    assert!(sum > 255, "{d:?}");
 
-    // spin: the rebuild hangs, and the harness goes on without it.
+    // spin: the rebuild hangs once; the harness reports it unshrunk and stops searching.
     let pair = run(&mut sandbox, 3, "r01");
-    let Outcome::Diverge { input, rebuilt, .. } = &pair.outcome else {
+    assert_eq!(pair.end, End::Completed);
+    assert_eq!(pair.hung, 1);
+    let [d] = pair.divergences.as_slice() else {
         panic!("{pair:?}")
     };
-    assert_eq!(*rebuilt, Observation::Timeout);
-    assert_eq!(
-        input.trim_matches(['(', ')', ',']).parse::<u8>().unwrap() % 16,
-        7
-    );
-    assert_eq!(pair.hung, 1);
+    assert_eq!(d.rebuilt, Observation::Timeout);
+    assert!(!d.shrunk);
+    assert_eq!(d.input_json[0].as_u64().unwrap() % 16, 7);
 
-    // deep: the rebuild aborts the process; the supervisor names the call.
+    // deep: the rebuild aborts the process; the supervisor names the call, and it is a
+    // divergence too.
     let pair = run(&mut sandbox, 4, "r01");
-    let Outcome::Crash { side, input, .. } = &pair.outcome else {
+    let End::Crash { side, input, .. } = &pair.end else {
         panic!("{pair:?}")
     };
     assert_eq!(*side, Side::Rebuild);
-    assert_eq!(
-        input.trim_matches(['(', ')', ',']).parse::<u32>().unwrap() % 4,
-        3
-    );
+    let d = pair.divergences.last().unwrap();
+    assert_eq!(&d.input, input);
+    assert_eq!(d.input_json[0].as_u64().unwrap() % 4, 3);
+    assert!(matches!(d.original, Observation::Value(_)), "{d:?}");
+    assert!(matches!(d.rebuilt, Observation::Crash(_)), "{d:?}");
+    assert!(pair.cases > 0);
 
     // tally: hash maps built in another order are still equal.
-    assert_eq!(run(&mut sandbox, 5, "r01").outcome, Outcome::Agree);
+    assert!(run(&mut sandbox, 5, "r01").divergences.is_empty());
 
     // An unknown rebuild is the caller's mistake.
     let pair = run(&mut sandbox, 0, "r99");
-    assert!(matches!(pair.outcome, Outcome::Aborted { .. }), "{pair:?}");
+    assert!(matches!(pair.end, End::Aborted { .. }), "{pair:?}");
 }

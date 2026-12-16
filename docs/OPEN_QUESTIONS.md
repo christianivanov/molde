@@ -133,7 +133,8 @@ a call past its deadline is `Timeout` and its thread is left behind; past four h
 `aborted`. Before each call the harness writes the side and the input to a progress file, so a process that dies (a
 stack overflow, an abort, `process::exit`) becomes a `crash` outcome naming the call and its input. A crash ends its
 pair, not the run: other pairs are other processes. Restarting the pair after a crash, to keep looking past that
-input, is left for later.
+input, is left for later. *Since T3.2:* the divergences a pair printed before it died are kept, and when the rebuild's
+call killed the process, that input is one more divergence, unshrunk, with the observation `crash`.
 
 ### Q10. Private helpers referenced by unit tests — §5.1.3
 
@@ -489,6 +490,33 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   into `harness-vendor/` and mounted read-only, and the container has no network. With `none`, `cargo fetch` runs
   on the host first. The local backend now reports a process killed by a signal as exit code 128 + signal, as the
   sandbox's contract says and as Docker does; before, it was reported as a timeout.
+
+### Choices made in T3.2 where the spec was silent — §5.4, ADR-002
+
+- **Several divergences per pair.** A search runs until a divergence or the end of the pair's cases; proptest shrinks
+  the input (at most 1,024 steps), and the search starts again with a new generator, derived from the pair's seed
+  and the search's number, on the cases left. A pair stops at 8 distinct divergences or 32 searches. Divergences are
+  told apart by their minimal input's `Debug` text; grouping inputs that show the same behavior is classification's
+  job (§5.5). When divergences are everywhere, the 32 searches end the pair before its cases are spent: `cases` says
+  how many ran.
+- **The minimal input is run again** on both sides, and its own observations are recorded. If it agrees on the second
+  run, it is not reported: that is nondeterminism, for calibration (T3.5) to find.
+- **Hangs are not shrunk.** A divergence where a call timed out is recorded as found (`shrunk: false`), and ends the
+  pair: each further attempt could leave another thread behind. While shrinking any other divergence, an input that
+  hangs counts as not diverging.
+- **Inputs as JSON.** The harness writes each input as `Debug` text and as JSON, with its own small trait for the
+  standard types, so neither the harness nor the target needs serde: `()` and `None` are `null`, `Some(v)` is `v`,
+  `Ok`/`Err` are `{"Ok": v}`/`{"Err": e}`, tuples and arrays are arrays, maps are arrays of `[key, value]` pairs
+  (keys need not be strings), hash maps and sets are sorted, and `NaN`, `inf`, `-inf` are strings. Crate types get
+  their JSON in T3.3.
+- **Streaming.** The harness prints each divergence as a line as soon as it is found, then a summary line (cases,
+  hung calls, and `end`: `completed`, `crash` or `aborted`). The progress file also holds the counts so far, the
+  input's JSON and, before the rebuild's call, the original's observation, so a crash loses nothing.
+- **Outputs.** `divergences.jsonl` has one line per divergence: `function`, `rebuild`, the pair's `seed` (running
+  the pair again with it finds the same divergences), `input`, `input_json`, `original`, `rebuilt` and `shrunk`.
+  `diff.json` (schema version 2) counts each pair's divergences and records how it ended; a pair "diverges" when it
+  has at least one. A crash of the original ends the pair without a divergence: the rebuild was never called on
+  that input.
 
 ### License — §16
 

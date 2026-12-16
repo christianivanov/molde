@@ -5,9 +5,9 @@ use anyhow::{Context, bail};
 use molde_core::config::SandboxBackend;
 use molde_core::run::RebuildId;
 use molde_diff::{
-    BUILD_TIMEOUT, DIFF_SCHEMA_VERSION, DiffReport, HarnessSpec, Outcome, PairArgs, PairResult,
-    Planned, Sizes, TargetDiff, build, fetch_dependencies, generate, pair_limit, pair_seed, plan,
-    run_pair,
+    BUILD_TIMEOUT, DIFF_SCHEMA_VERSION, DiffReport, DivergenceRecord, End, HarnessSpec,
+    Observation, PairArgs, PairResult, PairRun, Planned, Sizes, TargetDiff, build,
+    fetch_dependencies, generate, pair_limit, pair_seed, plan, run_pair,
 };
 use molde_extract::{ExtractReport, original_crate};
 use molde_sandbox::{
@@ -63,6 +63,7 @@ pub fn diff(options: &Options) -> anyhow::Result<()> {
         timeout_ms: diff.timeout_ms,
         targets: results,
     };
+    let mut records: Vec<DivergenceRecord> = Vec::new();
 
     if !targets.is_empty() {
         if !layout.original().exists() {
@@ -154,10 +155,20 @@ pub fn diff(options: &Options) -> anyhow::Result<()> {
                         timeout_ms: diff.timeout_ms,
                     },
                 )?;
-                println!("{} {rebuild}: {}", target.path, describe(&run.outcome));
+                println!("{} {rebuild}: {}", target.path, describe(&run));
                 out.targets[*slot]
                     .pairs
-                    .push(PairResult { rebuild, seed, run });
+                    .push(PairResult::new(rebuild.clone(), seed, &run));
+                records.extend(
+                    run.divergences
+                        .into_iter()
+                        .map(|divergence| DivergenceRecord {
+                            function: target.path.clone(),
+                            rebuild: rebuild.clone(),
+                            seed,
+                            divergence,
+                        }),
+                );
             }
         }
     }
@@ -165,17 +176,52 @@ pub fn diff(options: &Options) -> anyhow::Result<()> {
     let json = serde_json::to_string_pretty(&out)?;
     std::fs::write(layout.diff_json(), json + "\n")
         .with_context(|| format!("cannot write {}", layout.diff_json().display()))?;
+    let mut lines = String::new();
+    for record in &records {
+        lines.push_str(&serde_json::to_string(record)?);
+        lines.push('\n');
+    }
+    std::fs::write(layout.divergences(), lines)
+        .with_context(|| format!("cannot write {}", layout.divergences().display()))?;
     summarize(&out);
-    println!("results: {}", layout.diff_json().display());
+    println!(
+        "results: {}, {}",
+        layout.diff_json().display(),
+        layout.divergences().display()
+    );
     Ok(())
 }
 
-fn describe(outcome: &Outcome) -> String {
-    match outcome {
-        Outcome::Agree => "agrees".into(),
-        Outcome::Diverge { input, .. } => format!("diverges on {input}"),
-        Outcome::Crash { side, input, .. } => format!("crashed ({side:?}) on {input}"),
-        Outcome::Aborted { reason } => format!("not run to the end: {reason}"),
+fn describe(run: &PairRun) -> String {
+    let found = match run.divergences.as_slice() {
+        [] => format!("agrees on {} cases", run.cases),
+        [only] => format!("diverges on {} ({})", only.input, shown(&only.rebuilt)),
+        [first, rest @ ..] => format!(
+            "diverges on {} ({}) and {} more",
+            first.input,
+            shown(&first.rebuilt),
+            rest.len()
+        ),
+    };
+    match &run.end {
+        End::Completed => found,
+        End::Crash {
+            side: molde_diff::Side::Orig,
+            input,
+            ..
+        } => format!("{found}; the original crashed on {input}"),
+        End::Crash { .. } => format!("{found}; the process died there"),
+        End::Aborted { reason } => format!("{found}; not run to the end: {reason}"),
+    }
+}
+
+/// What the rebuild did, in a few words.
+fn shown(observation: &Observation) -> String {
+    match observation {
+        Observation::Value(v) => format!("returns {v}"),
+        Observation::Panic(_) => "panics".into(),
+        Observation::Timeout => "hangs".into(),
+        Observation::Crash(_) => "crashes".into(),
     }
 }
 
@@ -184,11 +230,7 @@ fn summarize(report: &DiffReport) {
         match &target.skipped {
             Some(reason) => println!("{}: skipped: {reason}", target.path),
             None => {
-                let diverged = target
-                    .pairs
-                    .iter()
-                    .filter(|p| p.run.outcome.diverged())
-                    .count();
+                let diverged = target.pairs.iter().filter(|p| p.diverged()).count();
                 println!(
                     "{}: {diverged} of {} rebuilds diverge",
                     target.path,

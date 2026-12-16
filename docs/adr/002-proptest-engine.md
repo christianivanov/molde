@@ -65,6 +65,14 @@ per pair, failure persistence off, proptest pinned at 1.12.0. Shrinking is off u
 process per pair, watched by molde (OPEN_QUESTIONS Q7, resolved). Generated types need `Clone` and `Debug`; the
 standard types the harness supports so far have both, and crate types come in T3.3.
 
+## Built in T3.2
+
+Shrinking is on, at most 1,024 steps per divergence, and a pair keeps searching after a divergence, with a generator
+derived from its seed, until its cases are spent, 8 distinct divergences are found, or 32 searches have run. A
+divergence where a call timed out is not shrunk and ends the pair; a crash keeps the divergences found before it, and
+a rebuild's crash is recorded unshrunk. Inputs are written as `Debug` and as JSON by a trait in the harness rather
+than serde, so the target does not need serde. Details: OPEN_QUESTIONS, "Choices made in T3.2".
+
 ## Alternatives considered
 
 - **quickcheck.** Simpler, but shrinking is per type rather than integrated, which gives worse minimal inputs for

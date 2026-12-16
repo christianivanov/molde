@@ -278,7 +278,8 @@ fn rebuilds_in_docker() {
     assert_eq!(diverging_in(&run, "crate::median"), ["r01", "r03", "r04"]);
 }
 
-/// The rebuilds that diverge from the original on `function`, from the run's `diff.json`.
+/// The rebuilds that diverge from the original on `function`, from the run's `diff.json`,
+/// checked against its `divergences.jsonl`.
 fn diverging_in(run: &Path, function: &str) -> Vec<String> {
     let report: Value =
         serde_json::from_str(&fs::read_to_string(run.join("diff.json")).unwrap()).unwrap();
@@ -291,11 +292,36 @@ fn diverging_in(run: &Path, function: &str) -> Vec<String> {
     assert!(target.get("skipped").is_none(), "{target}");
     let pairs = target["pairs"].as_array().unwrap();
     assert_eq!(pairs.len(), 5, "{target}");
-    pairs
+    let diverging: Vec<String> = pairs
         .iter()
-        .filter(|p| p["outcome"] != "agree")
+        .filter(|p| p["divergences"].as_u64().unwrap() > 0)
         .map(|p| p["rebuild"].as_str().unwrap().to_owned())
-        .collect()
+        .collect();
+
+    let mut listed: Vec<String> = Vec::new();
+    for line in fs::read_to_string(run.join("divergences.jsonl"))
+        .unwrap()
+        .lines()
+    {
+        let record: Value = serde_json::from_str(line).unwrap();
+        if record["function"] != function {
+            continue;
+        }
+        assert!(
+            record["input"].is_string() && record.get("input_json").is_some(),
+            "{record}"
+        );
+        assert!(record["seed"].is_u64(), "{record}");
+        let rebuild = record["rebuild"].as_str().unwrap().to_owned();
+        if !listed.contains(&rebuild) {
+            listed.push(rebuild);
+        }
+    }
+    assert_eq!(
+        listed, diverging,
+        "divergences.jsonl and diff.json disagree"
+    );
+    diverging
 }
 
 /// `molde diff` after the mock rebuilds: the rebuilds that diverge on `function`.

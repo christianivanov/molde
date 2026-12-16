@@ -6,11 +6,13 @@
 //! - [`generate`] writes the harness crate: a binary depending on the original and on every
 //!   rebuild through Cargo dependency renames, with proptest strategies for each argument.
 //! - [`build`] and [`run_pair`] run it in the execution sandbox, one (function, rebuild) pair
-//!   per process, and read what it observed.
+//!   per process, and read what it found: the minimal inputs on which the rebuild does not do
+//!   what the original does.
 //!
 //! Each call runs in a thread of its own with a deadline: a call returns a value, panics, or
 //! times out, and the two sides agree when they did the same thing (equal values, compared as
-//! canonical text). Crate types (T3.3), shrinking (T3.2) and normalizers (T3.4) come later.
+//! canonical text). Each divergence is shrunk to a minimal input by proptest. Crate types (T3.3)
+//! and normalizers (T3.4) come later.
 
 mod codegen;
 mod result;
@@ -26,7 +28,8 @@ pub use codegen::{
     main_rs, owned, strategy, unsupported,
 };
 pub use result::{
-    DIFF_SCHEMA_VERSION, DiffReport, Observation, Outcome, PairResult, PairRun, Side, TargetDiff,
+    DIFF_SCHEMA_VERSION, DiffReport, Divergence, DivergenceRecord, End, Observation, PairResult,
+    PairRun, Side, TargetDiff,
 };
 pub use run::{
     BUILD_TIMEOUT, PROGRESS_FILE, PairArgs, build, fetch_dependencies, pair_limit, pair_seed,
