@@ -381,17 +381,9 @@ fn overfit_diff() {
 }
 
 #[test]
-fn dur_diff_waits_for_crate_types() {
-    let dir = target("dur", "");
-    ok(dir.path(), &["extract"]);
-    ok(dir.path(), &["rebuild"]);
-    let output = ok(dir.path(), &["diff"]);
-    assert!(
-        output.contains("crate::parse_duration: skipped: it uses types of the crate"),
-        "{output}"
-    );
-    // Nothing to build.
-    assert!(!run_dir(dir.path()).join("harness").exists());
+fn dur_diff() {
+    // Overflow saturates or panics; the other three make it an error, as the original does.
+    assert_eq!(diff("dur", "crate::parse_duration"), ["r01", "r02"]);
 }
 
 #[test]

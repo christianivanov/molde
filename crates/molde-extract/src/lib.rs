@@ -32,7 +32,7 @@ pub use report::{
     ChangeAction, ChangeEntry, EXTRACT_FILE, EXTRACT_SCHEMA_VERSION, ExtractReport, TargetEntry,
 };
 pub use select::{Eligibility, Site, SkipReason, Target, TargetKind, select};
-pub use signature::{FnSignature, Param, Ty};
+pub use signature::{Field, Fields, FnSignature, Param, Shape, Ty, UserType, Variant, user_types};
 pub use source::{CrateSource, ModuleSource};
 pub use split::{HIDDEN_SCHEMA_VERSION, HiddenManifest, HiddenTest, TestCase, TestGroup};
 

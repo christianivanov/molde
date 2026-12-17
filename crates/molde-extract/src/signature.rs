@@ -3,13 +3,18 @@
 //! and the crate's types named by their public paths.
 //!
 //! Written into `extract.json` for every eligible target, so that `molde diff` does not parse the
-//! crate again.
+//! crate again, with the definitions of the crate's types these signatures use ([`UserType`]).
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use syn::{FnArg, Pat, PathArguments, ReturnType, Type, TypePath};
+use syn::{FnArg, Pat, PathArguments, ReturnType, Type, TypePath, Visibility};
 
+use crate::attrs::{derives_serde, is_non_exhaustive};
 use crate::eligibility::{MAX_ALIAS_DEPTH, expand_alias, tokens_to_string, type_arguments};
-use crate::index::Index;
+use crate::index::{Index, TypeDefKind};
+use crate::select::Target;
+use crate::source::CrateSource;
 
 /// The arguments and the result of a target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,7 +88,111 @@ pub enum Ty {
     },
 }
 
+/// A struct or enum of the crate that an eligible signature uses, directly or inside another
+/// type of the crate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserType {
+    /// Its public path, as [`Ty::User`] names it.
+    pub path: String,
+    /// Its name where it is declared.
+    pub name: String,
+    /// Whether code outside the crate can build every value of it and read all of it: every
+    /// field public, and no `#[non_exhaustive]`.
+    pub public: bool,
+    /// Whether it derives `Serialize` and `Deserialize` (not behind `cfg_attr`).
+    pub serde: bool,
+    /// Its fields, when they can be modeled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<Shape>,
+    /// Why its fields cannot be modeled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_error: Option<String>,
+}
+
+/// The fields of a struct, or the variants of an enum.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Shape {
+    Struct { fields: Fields },
+    Enum { variants: Vec<Variant> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Variant {
+    pub name: String,
+    pub fields: Fields,
+}
+
+/// The fields of a struct or of a variant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "style", rename_all = "snake_case")]
+pub enum Fields {
+    Unit,
+    Tuple { types: Vec<Ty> },
+    Named { fields: Vec<Field> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Field {
+    pub name: String,
+    pub ty: Ty,
+}
+
+impl Fields {
+    /// The types of the fields, in order.
+    pub fn types(&self) -> Vec<&Ty> {
+        match self {
+            Fields::Unit => Vec::new(),
+            Fields::Tuple { types } => types.iter().collect(),
+            Fields::Named { fields } => fields.iter().map(|f| &f.ty).collect(),
+        }
+    }
+}
+
+impl Shape {
+    /// The types of every field, of every variant.
+    pub fn field_types(&self) -> Vec<&Ty> {
+        match self {
+            Shape::Struct { fields } => fields.types(),
+            Shape::Enum { variants } => variants.iter().flat_map(|v| v.fields.types()).collect(),
+        }
+    }
+}
+
 impl Ty {
+    /// Calls `f` on this type and on every type inside it.
+    pub fn walk(&self, f: &mut impl FnMut(&Ty)) {
+        f(self);
+        match self {
+            Ty::Prim { .. } | Ty::Unit | Ty::String | Ty::Str | Ty::User { .. } => {}
+            Ty::Slice { of }
+            | Ty::Ref { to: of }
+            | Ty::Vec { of }
+            | Ty::Option { of }
+            | Ty::Array { of, .. }
+            | Ty::HashSet { of }
+            | Ty::BTreeSet { of } => of.walk(f),
+            Ty::Result { ok: a, err: b }
+            | Ty::HashMap { key: a, value: b }
+            | Ty::BTreeMap { key: a, value: b } => {
+                a.walk(f);
+                b.walk(f);
+            }
+            Ty::Tuple { items } => items.iter().for_each(|t| t.walk(f)),
+        }
+    }
+
+    /// The paths of the crate's types this type names, directly.
+    pub fn user_paths(&self) -> BTreeSet<String> {
+        let mut paths = BTreeSet::new();
+        self.walk(&mut |t| {
+            if let Ty::User { path } = t {
+                paths.insert(path.clone());
+            }
+        });
+        paths
+    }
+
     /// Whether this type or a type inside it satisfies `f`.
     pub fn any(&self, f: &impl Fn(&Ty) -> bool) -> bool {
         if f(self) {
@@ -136,12 +245,117 @@ pub(crate) fn signature(
     Ok(FnSignature { inputs, output })
 }
 
+/// The definitions of the crate's types that the signatures of `targets` use, directly or through
+/// the fields of other types, sorted by path.
+pub fn user_types(source: &CrateSource, targets: &[Target]) -> Vec<UserType> {
+    let index = Index::new(source);
+    let by_path: BTreeMap<&str, usize> = (0..index.type_count())
+        .filter_map(|i| index.type_public_path(i).map(|p| (p, i)))
+        .collect();
+    let mut todo: Vec<String> = targets
+        .iter()
+        .filter_map(|t| t.signature.as_ref()?.as_ref().ok())
+        .flat_map(|sig| sig.inputs.iter().map(|p| &p.ty).chain([&sig.output]))
+        .flat_map(Ty::user_paths)
+        .collect();
+    let mut done: BTreeMap<String, UserType> = BTreeMap::new();
+    while let Some(path) = todo.pop() {
+        if done.contains_key(&path) {
+            continue;
+        }
+        // Signatures name types by public path, so the lookup only fails on a model bug.
+        let Some(&i) = by_path.get(path.as_str()) else {
+            continue;
+        };
+        let def = index.type_def(i);
+        let ident = syn::Ident::new(&def.name, proc_macro2::Span::call_site());
+        let self_ty: Type = syn::parse_quote!(#ident);
+        let model = Model {
+            index: &index,
+            self_ty: Some(&self_ty),
+        };
+        let (shape, public) = match def.kind {
+            TypeDefKind::Struct(s) => (
+                model
+                    .fields(&s.fields)
+                    .map(|fields| Shape::Struct { fields }),
+                s.fields
+                    .iter()
+                    .all(|f| matches!(f.vis, Visibility::Public(_))),
+            ),
+            TypeDefKind::Enum(e) => (
+                e.variants
+                    .iter()
+                    .map(|v| {
+                        Ok(Variant {
+                            name: v.ident.to_string(),
+                            fields: model.fields(&v.fields)?,
+                        })
+                    })
+                    .collect::<Result<_, String>>()
+                    .map(|variants| Shape::Enum { variants }),
+                e.variants.iter().all(|v| !is_non_exhaustive(&v.attrs)),
+            ),
+        };
+        if let Ok(shape) = &shape {
+            for ty in shape.field_types() {
+                todo.extend(ty.user_paths());
+            }
+        }
+        let (shape, shape_error) = match shape {
+            Ok(shape) => (Some(shape), None),
+            Err(error) => (None, Some(error)),
+        };
+        done.insert(
+            path.clone(),
+            UserType {
+                path,
+                name: def.name.clone(),
+                public: public && !is_non_exhaustive(def.attrs()),
+                serde: derives_serde(def.attrs()),
+                shape,
+                shape_error,
+            },
+        );
+    }
+    done.into_values().collect()
+}
+
 struct Model<'m, 'a> {
     index: &'m Index<'a>,
     self_ty: Option<&'m Type>,
 }
 
 impl Model<'_, '_> {
+    fn fields(&self, fields: &syn::Fields) -> Result<Fields, String> {
+        Ok(match fields {
+            syn::Fields::Unit => Fields::Unit,
+            syn::Fields::Unnamed(unnamed) => Fields::Tuple {
+                types: unnamed
+                    .unnamed
+                    .iter()
+                    .map(|f| self.ty(&f.ty, 0))
+                    .collect::<Result<_, _>>()?,
+            },
+            syn::Fields::Named(named) => Fields::Named {
+                fields: named
+                    .named
+                    .iter()
+                    .map(|f| {
+                        Ok(Field {
+                            name: f
+                                .ident
+                                .as_ref()
+                                .map(ToString::to_string)
+                                .unwrap_or_default(),
+                            ty: self.ty(&f.ty, 0)?,
+                        })
+                    })
+                    .collect::<Result<_, String>>()?,
+            },
+        })
+    }
+
     fn ty(&self, ty: &Type, depth: u32) -> Result<Ty, String> {
         let unsupported = || Err(format!("cannot model `{}`", tokens_to_string(ty)));
         Ok(match ty {

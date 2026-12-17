@@ -11,7 +11,7 @@ use molde_diff::{
     End, Observation, PairArgs, Planned, Side, Sizes, build, fetch_dependencies, generate,
     pair_seed, plan, run_pair,
 };
-use molde_extract::{CrateSource, ExtractReport, FnFilter, TargetEntry, select};
+use molde_extract::{CrateSource, ExtractReport, FnFilter, TargetEntry, select, user_types};
 use molde_sandbox::{Limits, Sandbox};
 
 const ORIGINAL: &str = r#"
@@ -29,9 +29,25 @@ pub fn tally(words: &[String]) -> HashMap<String, usize> {
 }
 pub fn custom(e: Error) -> u8 { 0 }
 pub enum Error { Bad }
+
+// Crate types without `Clone` or `Debug`, one of them recursive.
+pub struct Point { pub x: i32, pub y: i32 }
+pub enum Shape { Dot(Point), Poly { points: Vec<Point> }, Group(Vec<Shape>) }
+
+pub fn leftmost(s: &Shape) -> Option<Point> {
+    match s {
+        Shape::Dot(p) => Some(Point { x: p.x, y: p.y }),
+        Shape::Poly { points } => points.iter().min_by_key(|p| p.x).map(|p| Point { x: p.x, y: p.y }),
+        Shape::Group(g) => g.iter().filter_map(leftmost).min_by_key(|p| p.x),
+    }
+}
+pub fn nesting(s: &Shape) -> usize {
+    match s { Shape::Group(g) => 1 + g.iter().map(nesting).max().unwrap_or(0), _ => 0 }
+}
 "#;
 
-/// Differs from the original on every function but `first_word` and `tally`.
+/// Differs from the original on every function but `first_word`, `tally`, `custom` and
+/// `leftmost`.
 const DIVERGENT: &str = r#"
 use std::collections::HashMap;
 
@@ -47,6 +63,21 @@ pub fn tally(words: &[String]) -> HashMap<String, usize> {
 }
 pub fn custom(e: Error) -> u8 { 0 }
 pub enum Error { Bad }
+
+// Crate types without `Clone` or `Debug`, one of them recursive.
+pub struct Point { pub x: i32, pub y: i32 }
+pub enum Shape { Dot(Point), Poly { points: Vec<Point> }, Group(Vec<Shape>) }
+
+pub fn leftmost(s: &Shape) -> Option<Point> {
+    match s {
+        Shape::Dot(p) => Some(Point { x: p.x, y: p.y }),
+        Shape::Poly { points } => points.iter().min_by_key(|p| p.x).map(|p| Point { x: p.x, y: p.y }),
+        Shape::Group(g) => g.iter().filter_map(leftmost).min_by_key(|p| p.x),
+    }
+}
+pub fn nesting(s: &Shape) -> usize {
+    match s { Shape::Group(g) => 1 + g.iter().map(nesting).sum::<usize>(), _ => 0 }
+}
 "#;
 
 fn write_crate(dir: &Path, package: &str, lib: &str) {
@@ -70,12 +101,11 @@ fn the_harness_tells_rebuilds_apart() {
     write_crate(&divergent, "calc", DIVERGENT);
 
     let source = CrateSource::load(&original).unwrap();
+    let selected = select(&source, &FnFilter::all());
     let report = ExtractReport {
         schema_version: 1,
-        targets: select(&source, &FnFilter::all())
-            .iter()
-            .map(TargetEntry::from)
-            .collect(),
+        targets: selected.iter().map(TargetEntry::from).collect(),
+        types: user_types(&source, &selected),
         changes: Vec::new(),
         tests: Vec::new(),
         unconverted_doctests: Vec::new(),
@@ -86,10 +116,7 @@ fn the_harness_tells_rebuilds_apart() {
     for p in planned {
         match p {
             Planned::Exercised(t) => targets.push(t),
-            Planned::Skipped { path, reason } => {
-                assert_eq!(path, "crate::custom");
-                assert!(reason.contains("T3.3"), "{reason}");
-            }
+            Planned::Skipped { path, reason } => panic!("{path}: {reason}"),
         }
     }
     let names: Vec<&str> = targets.iter().map(|t| t.path.as_str()).collect();
@@ -101,7 +128,10 @@ fn the_harness_tells_rebuilds_apart() {
             "crate::add",
             "crate::spin",
             "crate::deep",
-            "crate::tally"
+            "crate::tally",
+            "crate::custom",
+            "crate::leftmost",
+            "crate::nesting"
         ]
     );
 
@@ -110,6 +140,8 @@ fn the_harness_tells_rebuilds_apart() {
         original: &original,
         rebuilds: vec![("r00".into(), &same), ("r01".into(), &divergent)],
         targets: targets.clone(),
+        types: &report.types,
+        renames: None,
         sizes: Sizes {
             max_collection_len: 8,
             max_string_len: 16,
@@ -212,6 +244,33 @@ fn the_harness_tells_rebuilds_apart() {
 
     // tally: hash maps built in another order are still equal.
     assert!(run(&mut sandbox, 5, "r01").divergences.is_empty());
+
+    // custom and leftmost: crate types in and out, built on each side, observed alike.
+    assert!(run(&mut sandbox, 6, "r01").divergences.is_empty());
+    assert!(run(&mut sandbox, 7, "r01").divergences.is_empty());
+
+    // nesting: the rebuild adds the depths of nested groups up. Shrinking empties what it can,
+    // but proptest cannot replace a group by its child, so the input keeps some nesting: two
+    // empty groups side by side, somewhere.
+    let pair = run(&mut sandbox, 8, "r01");
+    assert_eq!(pair.end, End::Completed);
+    assert!(!pair.divergences.is_empty());
+    for d in &pair.divergences {
+        assert!(d.shrunk);
+        assert!(d.input.contains("Group([]), Group([])"), "{d:?}");
+        assert!(
+            !d.input.contains("Dot") && !d.input.contains("Poly"),
+            "{d:?}"
+        );
+        assert!(d.input_json[0]["Group"].is_array(), "{d:?}");
+        let (Observation::Value(o), Observation::Value(r)) = (&d.original, &d.rebuilt) else {
+            panic!("{d:?}")
+        };
+        assert!(
+            o.parse::<usize>().unwrap() < r.parse::<usize>().unwrap(),
+            "{d:?}"
+        );
+    }
 
     // An unknown rebuild is the caller's mistake.
     let pair = run(&mut sandbox, 0, "r99");

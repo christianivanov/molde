@@ -35,6 +35,7 @@ use crate::obfuscate::{
 };
 use crate::rewrite::{FileRole, rewrite_file};
 use crate::select::{Target, select};
+use crate::signature::{UserType, user_types};
 use crate::source::CrateSource;
 use crate::split::{
     FoundTest, HIDDEN_SCHEMA_VERSION, HiddenManifest, HiddenTest, TestCase, TestGroup, find_tests,
@@ -72,6 +73,8 @@ impl BlankOptions {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlankCrate {
     pub targets: Vec<Target>,
+    /// The crate's types that the targets' signatures use.
+    pub types: Vec<UserType>,
     /// Every function whose body was blanked or kept for a reason, or that was deleted.
     pub changes: Vec<FnChange>,
     /// Every test, visible or hidden.
@@ -410,8 +413,10 @@ pub fn blank_crate(
     })?;
     write(hidden, Path::new(HIDDEN_MANIFEST), &(json + "\n"))?;
 
+    let types = user_types(&source, &targets);
     Ok(BlankCrate {
         targets,
+        types,
         changes: plan.changes,
         tests,
         unconverted_doctests,

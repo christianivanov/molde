@@ -73,6 +73,12 @@ divergence where a call timed out is not shrunk and ends the pair; a crash keeps
 a rebuild's crash is recorded unshrunk. Inputs are written as `Debug` and as JSON by a trait in the harness rather
 than serde, so the target does not need serde. Details: OPEN_QUESTIONS, "Choices made in T3.2".
 
+## Built in T3.3 (part 1)
+
+Crate types need neither `Clone` nor `Debug`: the harness generates *mirrors* of them (local types of the same shape,
+with `Clone`), and each side builds its own value from a mirror by a generated structural conversion. Fully public
+types only; the serde fallback is part 2. Details: OPEN_QUESTIONS, "Choices made in T3.3 part 1".
+
 ## Alternatives considered
 
 - **quickcheck.** Simpler, but shrinking is per type rather than integrated, which gives worse minimal inputs for

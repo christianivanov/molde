@@ -11,12 +11,14 @@
 //!
 //! Each call runs in a thread of its own with a deadline: a call returns a value, panics, or
 //! times out, and the two sides agree when they did the same thing (equal values, compared as
-//! canonical text). Each divergence is shrunk to a minimal input by proptest. Crate types (T3.3)
-//! and normalizers (T3.4) come later.
+//! canonical text). Each divergence is shrunk to a minimal input by proptest. The crate's own
+//! types are generated as mirrors and built structurally on each side (`types`). Normalizers
+//! (T3.4) come later.
 
 mod codegen;
 mod result;
 mod run;
+mod types;
 
 use std::path::{Path, PathBuf};
 
@@ -35,6 +37,7 @@ pub use run::{
     BUILD_TIMEOUT, PROGRESS_FILE, PairArgs, build, fetch_dependencies, pair_limit, pair_seed,
     run_pair,
 };
+pub use types::MAX_DEPTH;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DiffError {
@@ -86,7 +89,7 @@ pub fn plan(report: &ExtractReport) -> Vec<Planned> {
                     "extract.json has no signature for it (extracted by an older molde)".into()
                 }));
             };
-            if let Some(reason) = unsupported(signature) {
+            if let Some(reason) = unsupported(signature, &report.types) {
                 return skip(reason);
             }
             Planned::Exercised(HarnessTarget {

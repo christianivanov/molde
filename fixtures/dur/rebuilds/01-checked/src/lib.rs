@@ -31,6 +31,7 @@ pub fn parse_duration(input: &str) -> Result<u64, ParseError> {
             .ok_or(ParseError::Overflow)?;
     }
     if !digits.is_empty() {
+        digits.parse::<u64>().map_err(|_| ParseError::Overflow)?;
         return Err(ParseError::MissingUnit);
     }
     Ok(total)

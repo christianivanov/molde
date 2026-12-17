@@ -401,6 +401,75 @@ json_tuple!(A B C D E F G H I J);
 json_tuple!(A B C D E F G H I J K);
 json_tuple!(A B C D E F G H I J K L);
 
+/// How a struct or an enum variant holds its fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    Unit,
+    Tuple,
+    Named,
+}
+
+/// Renders a struct or a variant of the crate as `derive(Debug)` does: `Name`, `Name(a, b)` or
+/// `Name { x: a, y: b }`, the fields by [`Observe`].
+pub fn observe_fields(out: &mut String, name: &str, style: Style, fields: &[(&str, &dyn Observe)]) {
+    out.push_str(name);
+    if fields.is_empty() {
+        return;
+    }
+    let named = style == Style::Named;
+    out.push_str(if named { " { " } else { "(" });
+    for (i, (field, value)) in fields.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        if named {
+            out.push_str(field);
+            out.push_str(": ");
+        }
+        value.observe(out);
+    }
+    out.push_str(if named { " }" } else { ")" });
+}
+
+/// Writes a struct (`variant` is `None`) or a variant of the crate as JSON, as serde's derives
+/// do by default: a unit struct is `null`, a newtype its field, a tuple an array, named fields
+/// an object; a unit variant is its name, any other `{"Name": fields}`.
+pub fn json_fields(
+    out: &mut String,
+    variant: Option<&str>,
+    style: Style,
+    fields: &[(&str, &dyn Json)],
+) {
+    let payload = |out: &mut String| match style {
+        Style::Unit => out.push_str("null"),
+        Style::Tuple if fields.len() == 1 => fields[0].1.json(out),
+        Style::Tuple => json_array(fields.iter().map(|(_, v)| to_json(*v)), out),
+        Style::Named => {
+            out.push('{');
+            for (i, (field, value)) in fields.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&json_string(field));
+                out.push(':');
+                value.json(out);
+            }
+            out.push('}');
+        }
+    };
+    match variant {
+        None => payload(out),
+        Some(name) if style == Style::Unit => out.push_str(&json_string(name)),
+        Some(name) => {
+            out.push('{');
+            out.push_str(&json_string(name));
+            out.push(':');
+            payload(out);
+            out.push('}');
+        }
+    }
+}
+
 /// What one call did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Obs {
@@ -462,7 +531,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<String> {
 }
 
 /// Strings of up to `max` characters: mostly printable ASCII, sometimes any Unicode, sometimes
-/// a mix of both.
+/// a mix of both, and sometimes [`tokens`].
 pub fn string(max: usize) -> BoxedStrategy<String> {
     let ascii = proptest::char::range(' ', '~');
     let unicode = any::<char>();
@@ -471,11 +540,29 @@ pub fn string(max: usize) -> BoxedStrategy<String> {
         1 => any::<char>(),
     ];
     let chars = prop_oneof![
-        3 => proptest::collection::vec(ascii, 0..=max),
-        1 => proptest::collection::vec(unicode, 0..=max),
-        1 => proptest::collection::vec(mixed, 0..=max),
+        3 => proptest::collection::vec(ascii, 0..=max).prop_map(String::from_iter),
+        1 => proptest::collection::vec(unicode, 0..=max).prop_map(String::from_iter),
+        1 => proptest::collection::vec(mixed, 0..=max).prop_map(String::from_iter),
+        2 => tokens(max),
     ];
-    chars.prop_map(|v| v.into_iter().collect()).boxed()
+    chars.boxed()
+}
+
+/// Strings made of tokens, as parsers read them: runs of digits (up to 24, more than a `u64`
+/// holds), lowercase and uppercase letters, punctuation and spaces. Random characters almost
+/// never put 20 digits in a row, or a long number before a letter.
+pub fn tokens(max: usize) -> BoxedStrategy<String> {
+    let token = prop_oneof![
+        3 => proptest::collection::vec(proptest::char::range('0', '9'), 1..=24)
+            .prop_map(String::from_iter),
+        2 => proptest::char::range('a', 'z').prop_map(String::from),
+        1 => proptest::char::range('A', 'Z').prop_map(String::from),
+        1 => proptest::sample::select(vec![' ', '.', ',', '-', '+', ':', '_', '/', '@', '#'])
+            .prop_map(String::from),
+    ];
+    proptest::collection::vec(token, 0..=8)
+        .prop_map(move |tokens| tokens.concat().chars().take(max).collect())
+        .boxed()
 }
 
 macro_rules! integers {

@@ -102,7 +102,7 @@ those derives, so such types are eligible only when they are fully public.
 
 *Proposal:* in T3.3, when the serde fallback exists, detect the gating feature and enable it in the harness's
 dependency on the original and on each rebuild. Then count `cfg_attr` derives as eligible.
-*Decide by:* T3.3.
+*Decide by:* T3.3 part 2 (the serde fallback). Part 1 supports fully public types only, so nothing depends on it yet.
 
 ### Q16. Methods with `self` keep their bodies, and so do the helpers they share with targets — §5.1.3
 
@@ -517,6 +517,34 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   `diff.json` (schema version 2) counts each pair's divergences and records how it ended; a pair "diverges" when it
   has at least one. A crash of the original ends the pair without a divergence: the rebuild was never called on
   that input.
+
+### Choices made in T3.3 part 1 where the spec was silent — §5.4
+
+- **Type definitions in `extract.json`.** `types` lists every struct and enum of the crate that an eligible
+  signature reaches, directly or through fields, by public path: its name, whether it is fully public (every field
+  `pub`, no `#[non_exhaustive]`), whether it derives serde (not behind `cfg_attr`), and its fields in the same type
+  model as signatures (or why they cannot be modeled). Runs extracted before T3.3 have no `types`; their targets
+  that use crate types are skipped, saying so.
+- **Mirrors, not the original's values.** The spec has strategies build `orig::T` and convert it to `rK::T`. Proptest
+  needs `Clone` and `Debug` on what it generates, which crate types often lack. So each crate type gets a *mirror* in
+  the harness, a local type of the same shape (`struct U0(i32, Vec<U1>)`, `enum U1 { V0(), V1(String) }`) with
+  `Clone`; strategies generate mirrors, and each side, the original included, builds its own value from the mirror
+  with a generated structural conversion (`orig_u0`, `r00_u0`). Both sides get the same value, field by field.
+- **Observation of crate types.** A result is compared as canonical text, so each side's crate types get the
+  harness's `Observe`, written as `derive(Debug)` would print them, with the original's names: an obfuscated rebuild
+  (its type, field and variant names taken from the rename map) renders its values as the original does. Mirrors
+  get `Observe`, `Debug` (the input's text) and `Json` (serde's default externally tagged form).
+- **Recursion.** There is no `Box` in the model, so a type can contain itself only through a collection. Strategies
+  take a depth (at most 3, `MAX_DEPTH`): at depth 0 a collection of crate types is empty. Maps and sets of crate
+  types are generated as vectors of pairs or items (mirrors are neither hashable nor ordered) and collected on each
+  side, so they need the side's `Hash`/`Ord`, which a signature that uses them already requires.
+- **Skipped for now:** types that are not fully public or are `#[non_exhaustive]` (the serde fallback, part 2), enums
+  without variants (no values), and types with a reference in a field.
+- **Strings for parsers.** Random characters almost never put 20 digits in a row, so `dur`'s overflow gap went
+  unseen. String strategies now also draw from a *token* generator: runs of up to 24 digits, letters, punctuation
+  and spaces. This found a difference in the `dur` fixture itself: the rebuild `01-checked` read a number that
+  overflows `u64` only at its unit, so `"20000000000000000000"` (no unit) gave `MissingUnit` where the original
+  gives `Overflow`. The rebuild is fixed to match the original, as `fixtures/README.md` says it does.
 
 ### License — §16
 

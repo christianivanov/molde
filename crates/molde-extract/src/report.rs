@@ -8,7 +8,7 @@ use crate::blank::{BlankReason, FnAction, FnChange};
 use crate::obfuscate::RenameMap;
 use crate::output::BlankCrate;
 use crate::select::{Eligibility, Target, TargetKind};
-use crate::signature::FnSignature;
+use crate::signature::{FnSignature, UserType};
 use crate::split::TestCase;
 
 /// The `extract.json` file name, in the run directory.
@@ -22,6 +22,10 @@ pub const EXTRACT_SCHEMA_VERSION: u32 = 1;
 pub struct ExtractReport {
     pub schema_version: u32,
     pub targets: Vec<TargetEntry>,
+    /// The crate's types that the targets' signatures use, by public path. Absent from runs
+    /// extracted before T3.3.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<UserType>,
     pub changes: Vec<ChangeEntry>,
     pub tests: Vec<TestCase>,
     /// Doctests that could not become tests, by id.
@@ -81,6 +85,7 @@ impl ExtractReport {
         Self {
             schema_version: EXTRACT_SCHEMA_VERSION,
             targets: blank.targets.iter().map(TargetEntry::from).collect(),
+            types: blank.types.clone(),
             changes: blank.changes.iter().map(ChangeEntry::from).collect(),
             tests: blank.tests.clone(),
             unconverted_doctests: blank.unconverted_doctests.clone(),

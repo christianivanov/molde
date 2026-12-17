@@ -90,6 +90,8 @@ pub fn diff(options: &Options) -> anyhow::Result<()> {
                 .map(|(id, dir)| (id.clone(), dir.as_path()))
                 .collect(),
             targets: targets.iter().map(|(_, t)| t.clone()).collect(),
+            types: &report.types,
+            renames: report.renames.as_ref(),
             sizes: Sizes {
                 max_collection_len: diff.max_collection_len,
                 max_string_len: diff.max_string_len,

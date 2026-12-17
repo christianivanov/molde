@@ -161,6 +161,11 @@ impl<'a> Index<'a> {
         }
     }
 
+    /// How many structs and enums the crate defines.
+    pub fn type_count(&self) -> usize {
+        self.type_defs.len()
+    }
+
     pub fn type_def(&self, index: usize) -> &TypeDef<'a> {
         &self.type_defs[index]
     }
