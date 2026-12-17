@@ -38,149 +38,452 @@ const MAX_SHRINK_ITERS: u32 = 1024;
 /// Stack size of the threads that run calls.
 const STACK: usize = 16 * 1024 * 1024;
 
-/// Renders a value canonically: equal values give equal text, whatever their hashing order.
+/// What a call returned, as a tree: compared as its canonical text ([`Ov::text`]), or
+/// structurally under a function's normalizers ([`Norm`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ov {
+    /// Compared by its text: integers, booleans, characters, strings (`Debug`), `()`.
+    Text(String),
+    /// A float, with its `Debug` text, which tells `-0.0` from `0.0`. `single`: an `f32`.
+    Float {
+        value: f64,
+        single: bool,
+        text: String,
+    },
+    /// `[a, b]`: slices, vectors, arrays.
+    List(Vec<Ov>),
+    /// `(a, b)`, `(a,)`.
+    Tuple(Vec<Ov>),
+    /// `{a, b}`: sets, hash sets sorted by their items' text.
+    Set(Vec<Ov>),
+    /// `{k: v}`: maps, hash maps sorted by their entries' text.
+    Map(Vec<(Ov, Ov)>),
+    /// `None`, `Some(v)`.
+    Option(Option<Box<Ov>>),
+    /// `Ok(v)`, `Err(e)`.
+    Result { ok: bool, value: Box<Ov> },
+    /// A struct or an enum variant of the crate, as `derive(Debug)` shows it: `Name`,
+    /// `Name(a, b)`, `Name { x: a }`.
+    Node {
+        name: String,
+        variant: bool,
+        style: Style,
+        fields: Vec<(String, Ov)>,
+    },
+    /// A value of a type observed through serde: its canonical JSON, and the name of its enum
+    /// variant when it is one.
+    Json {
+        text: String,
+        variant: Option<String>,
+    },
+}
+
+impl Ov {
+    /// The canonical text: equal values give equal text, whatever their hashing order.
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out);
+        out
+    }
+
+    fn write(&self, out: &mut String) {
+        let items = |out: &mut String, items: &[Ov]| {
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                item.write(out);
+            }
+        };
+        match self {
+            Ov::Text(text) | Ov::Float { text, .. } | Ov::Json { text, .. } => out.push_str(text),
+            Ov::List(list) => {
+                out.push('[');
+                items(out, list);
+                out.push(']');
+            }
+            Ov::Tuple(list) => {
+                out.push('(');
+                items(out, list);
+                if list.len() == 1 {
+                    out.push(',');
+                }
+                out.push(')');
+            }
+            Ov::Set(list) => {
+                out.push('{');
+                items(out, list);
+                out.push('}');
+            }
+            Ov::Map(entries) => {
+                out.push('{');
+                for (i, (k, v)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    k.write(out);
+                    out.push_str(": ");
+                    v.write(out);
+                }
+                out.push('}');
+            }
+            Ov::Option(None) => out.push_str("None"),
+            Ov::Option(Some(v)) => {
+                out.push_str("Some(");
+                v.write(out);
+                out.push(')');
+            }
+            Ov::Result { ok, value } => {
+                out.push_str(if *ok { "Ok(" } else { "Err(" });
+                value.write(out);
+                out.push(')');
+            }
+            Ov::Node {
+                name,
+                style,
+                fields,
+                ..
+            } => {
+                out.push_str(name);
+                if fields.is_empty() {
+                    return;
+                }
+                let named = *style == Style::Named;
+                out.push_str(if named { " { " } else { "(" });
+                for (i, (field, value)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    if named {
+                        out.push_str(field);
+                        out.push_str(": ");
+                    }
+                    value.write(out);
+                }
+                out.push_str(if named { " }" } else { ")" });
+            }
+        }
+    }
+
+    /// The enum variant this value is, for `err_variant_only`.
+    fn variant(&self) -> Option<&str> {
+        match self {
+            Ov::Node {
+                name,
+                variant: true,
+                ..
+            } => Some(name),
+            Ov::Json { variant, .. } => variant.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+/// How to compare one function's results (SPEC.md §5.4.3, `[diff.normalize]`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Norm {
+    /// Floats agree when at most this many ULPs apart (in their own width).
+    pub float_ulps: Option<u32>,
+    /// Floats agree when at most this far apart.
+    pub float_epsilon: Option<f64>,
+    /// Lists agree when they hold the same items in any order.
+    pub unordered: bool,
+    /// Two `Err`s agree when they are the same variant, whatever it holds. An error that is
+    /// not an enum agrees with any other such error.
+    pub err_variant_only: bool,
+    /// Two panics agree only with the same message.
+    pub compare_panic_messages: bool,
+}
+
+impl Norm {
+    /// No normalizer touches values: they agree when their text is equal.
+    fn exact_values(&self) -> bool {
+        self.float_ulps.is_none()
+            && self.float_epsilon.is_none()
+            && !self.unordered
+            && !self.err_variant_only
+    }
+
+    /// Whether `a` and `b` agree.
+    pub fn same(&self, a: &Ov, b: &Ov) -> bool {
+        if self.exact_values() {
+            return a.text() == b.text();
+        }
+        self.same_tree(a, b)
+    }
+
+    fn same_tree(&self, a: &Ov, b: &Ov) -> bool {
+        let pairwise = |x: &[Ov], y: &[Ov]| {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| self.same_tree(a, b))
+        };
+        match (a, b) {
+            (Ov::Text(x), Ov::Text(y)) | (Ov::Json { text: x, .. }, Ov::Json { text: y, .. }) => {
+                x == y
+            }
+            (
+                Ov::Float {
+                    value: x,
+                    single,
+                    text: tx,
+                },
+                Ov::Float {
+                    value: y, text: ty, ..
+                },
+            ) => self.floats(*x, *y, *single) || tx == ty,
+            (Ov::List(x), Ov::List(y)) if self.unordered => self.multiset(x, y),
+            (Ov::List(x), Ov::List(y)) | (Ov::Tuple(x), Ov::Tuple(y)) => pairwise(x, y),
+            // Sorted by text, which a float tolerance can reorder: matched in any order.
+            (Ov::Set(x), Ov::Set(y)) => self.multiset(x, y),
+            (Ov::Map(x), Ov::Map(y)) => {
+                let entry = |(k, v): &(Ov, Ov)| Ov::Tuple(vec![k.clone(), v.clone()]);
+                let x: Vec<Ov> = x.iter().map(entry).collect();
+                let y: Vec<Ov> = y.iter().map(entry).collect();
+                self.multiset(&x, &y)
+            }
+            (Ov::Option(None), Ov::Option(None)) => true,
+            (Ov::Option(Some(x)), Ov::Option(Some(y))) => self.same_tree(x, y),
+            (
+                Ov::Result {
+                    ok: false,
+                    value: x,
+                },
+                Ov::Result {
+                    ok: false,
+                    value: y,
+                },
+            ) if self.err_variant_only => x.variant() == y.variant(),
+            (Ov::Result { ok: a, value: x }, Ov::Result { ok: b, value: y }) => {
+                a == b && self.same_tree(x, y)
+            }
+            (
+                Ov::Node {
+                    name: n1,
+                    style: s1,
+                    fields: f1,
+                    ..
+                },
+                Ov::Node {
+                    name: n2,
+                    style: s2,
+                    fields: f2,
+                    ..
+                },
+            ) => {
+                n1 == n2
+                    && s1 == s2
+                    && f1.len() == f2.len()
+                    && f1
+                        .iter()
+                        .zip(f2)
+                        .all(|((a, x), (b, y))| a == b && self.same_tree(x, y))
+            }
+            _ => false,
+        }
+    }
+
+    /// Floats under `float_ulps` or `float_epsilon`: every NaN agrees with every other, `-0.0`
+    /// with `0.0`, and an infinity only with itself (not with the largest finite float, one ULP
+    /// away). Without either, only their text decides.
+    fn floats(&self, x: f64, y: f64, single: bool) -> bool {
+        if self.float_ulps.is_none() && self.float_epsilon.is_none() {
+            return false;
+        }
+        if x.is_nan() || y.is_nan() {
+            return x.is_nan() && y.is_nan();
+        }
+        if x == y {
+            return true;
+        }
+        if x.is_infinite() || y.is_infinite() {
+            return false;
+        }
+        if let Some(epsilon) = self.float_epsilon {
+            return (x - y).abs() <= epsilon;
+        }
+        let ulps = self.float_ulps.unwrap_or(0);
+        ulp_distance(x, y, single) <= u64::from(ulps)
+    }
+
+    /// Whether `x` and `y` hold agreeing items, each matched once, in any order.
+    fn multiset(&self, x: &[Ov], y: &[Ov]) -> bool {
+        if x.len() != y.len() {
+            return false;
+        }
+        let mut used = vec![false; y.len()];
+        x.iter().all(|a| {
+            let found = y
+                .iter()
+                .enumerate()
+                .find(|(i, b)| !used[*i] && self.same_tree(a, b));
+            match found {
+                Some((i, _)) => {
+                    used[i] = true;
+                    true
+                }
+                None => false,
+            }
+        })
+    }
+}
+
+/// How many representable floats lie between `x` and `y`, in `f32` when `single`.
+fn ulp_distance(x: f64, y: f64, single: bool) -> u64 {
+    // The bits as integers in the floats' order, with `-0.0` and `0.0` both at 0.
+    let (a, b) = if single {
+        let ordered = |v: f64| {
+            let bits = i64::from((v as f32).to_bits() as i32);
+            if bits < 0 {
+                i64::from(i32::MIN) - bits
+            } else {
+                bits
+            }
+        };
+        (i128::from(ordered(x)), i128::from(ordered(y)))
+    } else {
+        let ordered = |v: f64| {
+            let bits = v.to_bits() as i64;
+            if bits < 0 { i64::MIN - bits } else { bits }
+        };
+        (i128::from(ordered(x)), i128::from(ordered(y)))
+    };
+    u64::try_from((a - b).unsigned_abs()).unwrap_or(u64::MAX)
+}
+
+/// Observes a value as an [`Ov`].
 pub trait Observe {
-    fn observe(&self, out: &mut String);
+    fn observe(&self) -> Ov;
 }
 
 /// The canonical text of a value.
 pub fn observe<T: Observe + ?Sized>(value: &T) -> String {
-    let mut out = String::new();
-    value.observe(&mut out);
-    out
+    value.observe().text()
 }
 
 macro_rules! by_debug {
     ($($t:ty),*) => {$(
         impl Observe for $t {
-            fn observe(&self, out: &mut String) {
-                let _ = write!(out, "{self:?}");
+            fn observe(&self) -> Ov {
+                Ov::Text(format!("{self:?}"))
             }
         }
     )*};
 }
 
-// Floats by `Debug` too: every NaN prints `NaN`, and `-0.0` stays apart from `0.0`.
 by_debug!(
-    bool, char, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64, str,
-    String
+    bool, char, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, str, String
 );
 
+// By `Debug` too: every NaN prints `NaN`, and `-0.0` stays apart from `0.0`.
+impl Observe for f32 {
+    fn observe(&self) -> Ov {
+        Ov::Float {
+            value: f64::from(*self),
+            single: true,
+            text: format!("{self:?}"),
+        }
+    }
+}
+
+impl Observe for f64 {
+    fn observe(&self) -> Ov {
+        Ov::Float {
+            value: *self,
+            single: false,
+            text: format!("{self:?}"),
+        }
+    }
+}
+
 impl Observe for () {
-    fn observe(&self, out: &mut String) {
-        out.push_str("()");
+    fn observe(&self) -> Ov {
+        Ov::Text("()".to_owned())
     }
 }
 
 impl<T: Observe + ?Sized> Observe for &T {
-    fn observe(&self, out: &mut String) {
-        (**self).observe(out);
+    fn observe(&self) -> Ov {
+        (**self).observe()
     }
 }
 
-fn sequence<'a, T: Observe + 'a>(items: impl IntoIterator<Item = &'a T>, out: &mut String) {
-    out.push('[');
-    for (i, item) in items.into_iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
-        }
-        item.observe(out);
-    }
-    out.push(']');
-}
-
-/// `{a, b}`, with the items sorted by their text: for collections without an order.
-fn unordered(mut items: Vec<String>, out: &mut String) {
-    items.sort();
-    out.push('{');
-    out.push_str(&items.join(", "));
-    out.push('}');
+/// Items of a collection without an order, sorted by their text.
+fn sorted(mut items: Vec<Ov>) -> Vec<Ov> {
+    items.sort_by_cached_key(Ov::text);
+    items
 }
 
 impl<T: Observe> Observe for [T] {
-    fn observe(&self, out: &mut String) {
-        sequence(self, out);
+    fn observe(&self) -> Ov {
+        Ov::List(self.iter().map(Observe::observe).collect())
     }
 }
 
 impl<T: Observe, const N: usize> Observe for [T; N] {
-    fn observe(&self, out: &mut String) {
-        sequence(self, out);
+    fn observe(&self) -> Ov {
+        Ov::List(self.iter().map(Observe::observe).collect())
     }
 }
 
 impl<T: Observe> Observe for Vec<T> {
-    fn observe(&self, out: &mut String) {
-        sequence(self, out);
+    fn observe(&self) -> Ov {
+        Ov::List(self.iter().map(Observe::observe).collect())
     }
 }
 
 impl<T: Observe> Observe for Option<T> {
-    fn observe(&self, out: &mut String) {
-        match self {
-            None => out.push_str("None"),
-            Some(v) => {
-                out.push_str("Some(");
-                v.observe(out);
-                out.push(')');
-            }
-        }
+    fn observe(&self) -> Ov {
+        Ov::Option(self.as_ref().map(|v| Box::new(v.observe())))
     }
 }
 
 impl<T: Observe, E: Observe> Observe for Result<T, E> {
-    fn observe(&self, out: &mut String) {
-        let (name, inner): (&str, &dyn Fn(&mut String)) = match self {
-            Ok(v) => ("Ok(", &|out| v.observe(out)),
-            Err(e) => ("Err(", &|out| e.observe(out)),
-        };
-        out.push_str(name);
-        inner(out);
-        out.push(')');
+    fn observe(&self) -> Ov {
+        match self {
+            Ok(v) => Ov::Result {
+                ok: true,
+                value: Box::new(v.observe()),
+            },
+            Err(e) => Ov::Result {
+                ok: false,
+                value: Box::new(e.observe()),
+            },
+        }
     }
 }
 
 impl<K: Observe, V: Observe, S> Observe for HashMap<K, V, S> {
-    fn observe(&self, out: &mut String) {
-        let entries = self
+    fn observe(&self) -> Ov {
+        let mut entries: Vec<(String, (Ov, Ov))> = self
             .iter()
-            .map(|(k, v)| format!("{}: {}", observe(k), observe(v)))
+            .map(|(k, v)| {
+                let entry = (k.observe(), v.observe());
+                (format!("{}: {}", entry.0.text(), entry.1.text()), entry)
+            })
             .collect();
-        unordered(entries, out);
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        Ov::Map(entries.into_iter().map(|(_, e)| e).collect())
     }
 }
 
 impl<T: Observe, S> Observe for HashSet<T, S> {
-    fn observe(&self, out: &mut String) {
-        unordered(self.iter().map(|v| observe(v)).collect(), out);
+    fn observe(&self) -> Ov {
+        Ov::Set(sorted(self.iter().map(Observe::observe).collect()))
     }
 }
 
 impl<K: Observe, V: Observe> Observe for BTreeMap<K, V> {
-    fn observe(&self, out: &mut String) {
-        out.push('{');
-        for (i, (k, v)) in self.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            k.observe(out);
-            out.push_str(": ");
-            v.observe(out);
-        }
-        out.push('}');
+    fn observe(&self) -> Ov {
+        Ov::Map(
+            self.iter()
+                .map(|(k, v)| (k.observe(), v.observe()))
+                .collect(),
+        )
     }
 }
 
 impl<T: Observe> Observe for BTreeSet<T> {
-    fn observe(&self, out: &mut String) {
-        out.push('{');
-        for (i, v) in self.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            v.observe(out);
-        }
-        out.push('}');
+    fn observe(&self) -> Ov {
+        Ov::Set(self.iter().map(Observe::observe).collect())
     }
 }
 
@@ -188,15 +491,9 @@ macro_rules! tuple {
     ($($name:ident)+) => {
         impl<$($name: Observe),+> Observe for ($($name,)+) {
             #[allow(non_snake_case)]
-            fn observe(&self, out: &mut String) {
+            fn observe(&self) -> Ov {
                 let ($($name,)+) = self;
-                let items = [$(observe($name)),+];
-                out.push('(');
-                out.push_str(&items.join(", "));
-                if items.len() == 1 {
-                    out.push(',');
-                }
-                out.push(')');
+                Ov::Tuple(vec![$($name.observe()),+])
             }
         }
     };
@@ -465,26 +762,23 @@ pub enum Style {
     Named,
 }
 
-/// Renders a struct or a variant of the crate as `derive(Debug)` does: `Name`, `Name(a, b)` or
-/// `Name { x: a, y: b }`, the fields by [`Observe`].
-pub fn observe_fields(out: &mut String, name: &str, style: Style, fields: &[(&str, &dyn Observe)]) {
-    out.push_str(name);
-    if fields.is_empty() {
-        return;
+/// Observes a struct (`variant` false) or an enum variant of the crate as `derive(Debug)`
+/// shows it: `Name`, `Name(a, b)` or `Name { x: a, y: b }`.
+pub fn observe_fields(
+    name: &str,
+    variant: bool,
+    style: Style,
+    fields: &[(&str, &dyn Observe)],
+) -> Ov {
+    Ov::Node {
+        name: name.to_owned(),
+        variant,
+        style,
+        fields: fields
+            .iter()
+            .map(|(field, value)| ((*field).to_owned(), value.observe()))
+            .collect(),
     }
-    let named = style == Style::Named;
-    out.push_str(if named { " { " } else { "(" });
-    for (i, (field, value)) in fields.iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
-        }
-        if named {
-            out.push_str(field);
-            out.push_str(": ");
-        }
-        value.observe(out);
-    }
-    out.push_str(if named { " }" } else { ")" });
 }
 
 /// Writes a struct (`variant` is `None`) or a variant of the crate as JSON, as serde's derives
@@ -527,10 +821,10 @@ pub fn json_fields(
 }
 
 /// What one call did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Obs {
-    /// It returned this value, rendered by [`Observe`].
-    Value(String),
+    /// It returned this value, observed by [`Observe`].
+    Value(Ov),
     /// It panicked, with this message if the payload is a string.
     Panic(Option<String>),
     /// It did not return before the deadline.
@@ -538,19 +832,20 @@ pub enum Obs {
 }
 
 impl Obs {
-    /// Whether two calls behaved the same: equal values, or both panicked (whatever the
-    /// messages), or both timed out.
-    pub fn agrees(&self, other: &Obs) -> bool {
+    /// Whether two calls behaved the same under `norm`: agreeing values, or both panicked
+    /// (whatever the messages, unless `norm` compares them), or both timed out.
+    pub fn agrees(&self, other: &Obs, norm: &Norm) -> bool {
         match (self, other) {
-            (Obs::Value(a), Obs::Value(b)) => a == b,
-            (Obs::Panic(_), Obs::Panic(_)) | (Obs::Timeout, Obs::Timeout) => true,
+            (Obs::Value(a), Obs::Value(b)) => norm.same(a, b),
+            (Obs::Panic(a), Obs::Panic(b)) => !norm.compare_panic_messages || a == b,
+            (Obs::Timeout, Obs::Timeout) => true,
             _ => false,
         }
     }
 
     fn json(&self) -> String {
         match self {
-            Obs::Value(v) => format!("{{\"value\":{}}}", json_string(v)),
+            Obs::Value(v) => format!("{{\"value\":{}}}", json_string(&v.text())),
             Obs::Panic(Some(m)) => format!("{{\"panic\":{}}}", json_string(m)),
             Obs::Panic(None) => "{\"panic\":null}".to_owned(),
             Obs::Timeout => "\"timeout\"".to_owned(),
@@ -639,6 +934,26 @@ macro_rules! integers {
     )*};
 }
 
+macro_rules! floats {
+    ($($name:ident: $t:ident;)*) => {$(
+        /// Floats: any of them, NaN and the infinities included (`any::<f64>()` leaves them
+        /// out), whole numbers as tests write them, and values near zero.
+        pub fn $name() -> BoxedStrategy<$t> {
+            prop_oneof![
+                3 => proptest::num::$t::ANY,
+                1 => (-100i16..=100).prop_map(<$t>::from),
+                1 => -1000.0 as $t..1000.0 as $t,
+            ]
+            .boxed()
+        }
+    )*};
+}
+
+floats! {
+    float_f32: f32;
+    float_f64: f64;
+}
+
 integers! {
     int_u8: u8, 0; int_u16: u16, 0; int_u32: u32, 0; int_u64: u64, 0; int_u128: u128, 0;
     int_usize: usize, 0;
@@ -675,7 +990,7 @@ impl Run {
     /// Runs `f` in a thread of its own and waits for it until the deadline.
     pub fn call<F>(&self, f: F) -> Obs
     where
-        F: FnOnce() -> String + Send + 'static,
+        F: FnOnce() -> Ov + Send + 'static,
     {
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
@@ -756,7 +1071,8 @@ impl Run {
     }
 
     /// Compares the original and a rebuild on up to `cases` inputs from `strategy`. Prints each
-    /// distinct minimal divergence as it is found, and returns the summary line.
+    /// distinct minimal divergence as it is found, and returns the summary line. The two sides
+    /// agree as `norm` says.
     ///
     /// Each search runs until a divergence or the end of the cases left; proptest then shrinks
     /// the input, and the minimal input is run again on both sides, so its observations are
@@ -767,6 +1083,7 @@ impl Run {
         strategy: S,
         orig: impl Fn(&S::Value) -> Obs,
         rebuild: impl Fn(&S::Value) -> Obs,
+        norm: Norm,
     ) -> String
     where
         S: Strategy,
@@ -804,7 +1121,7 @@ impl Run {
                 }
                 let timed_out = o == Obs::Timeout || r == Obs::Timeout;
                 // While shrinking, an input that hangs is not a simpler case of the divergence.
-                if o.agrees(&r) || (failed.get() && timed_out) {
+                if o.agrees(&r, &norm) || (failed.get() && timed_out) {
                     return Ok(());
                 }
                 if !failed.get() {
@@ -847,7 +1164,7 @@ impl Run {
                 }
             };
             // A minimal input that agrees when run again is nondeterminism, for calibration.
-            if !o.agrees(&r) && seen.insert(shown.clone()) {
+            if !o.agrees(&r, &norm) && seen.insert(shown.clone()) {
                 let line = format!(
                     "{{\"divergence\":{{\"input\":{},\"input_json\":{json},\"original\":{},\
                      \"rebuilt\":{},\"shrunk\":{shrunk}}}}}",

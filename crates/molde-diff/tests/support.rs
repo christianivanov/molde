@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use proptest::prelude::*;
-use support::{Obs, Run, json_string, observe, to_json};
+use support::{Norm, Obs, Observe, Ov, Run, json_string, observe, to_json};
 
 #[test]
 fn values_render_canonically() {
@@ -40,12 +40,19 @@ fn hash_collections_ignore_their_order() {
 
 #[test]
 fn observations_agree_on_behavior() {
-    let value = |v: &str| Obs::Value(v.to_owned());
-    assert!(value("1").agrees(&value("1")));
-    assert!(!value("1").agrees(&value("2")));
-    assert!(Obs::Panic(Some("a".into())).agrees(&Obs::Panic(None)));
-    assert!(Obs::Timeout.agrees(&Obs::Timeout));
-    assert!(!Obs::Timeout.agrees(&Obs::Panic(None)));
+    let plain = Norm::default();
+    let value = |v: &str| Obs::Value(Ov::Text(v.to_owned()));
+    assert!(value("1").agrees(&value("1"), &plain));
+    assert!(!value("1").agrees(&value("2"), &plain));
+    assert!(Obs::Panic(Some("a".into())).agrees(&Obs::Panic(None), &plain));
+    assert!(Obs::Timeout.agrees(&Obs::Timeout, &plain));
+    assert!(!Obs::Timeout.agrees(&Obs::Panic(None), &plain));
+    let messages = Norm {
+        compare_panic_messages: true,
+        ..Norm::default()
+    };
+    assert!(!Obs::Panic(Some("a".into())).agrees(&Obs::Panic(None), &messages));
+    assert!(Obs::Panic(Some("a".into())).agrees(&Obs::Panic(Some("a".into())), &messages));
     assert_eq!(json_string("a\"b\\c\n\u{1}"), "\"a\\\"b\\\\c\\n\\u0001\"");
 }
 
@@ -79,8 +86,8 @@ fn run(cases: u32, seed: u64, timeout_ms: u64) -> (Run, tempfile::TempDir) {
     )
 }
 
-fn value<T: std::fmt::Debug>(v: T) -> Obs {
-    Obs::Value(format!("{v:?}"))
+fn value<T: Observe>(v: T) -> Obs {
+    Obs::Value(v.observe())
 }
 
 fn summary(line: &str) -> serde_json::Value {
@@ -95,6 +102,7 @@ fn divergences_shrink_to_minimal_inputs() {
         (any::<i32>(),),
         |&(x,)| value(x),
         |&(x,)| value(if !(-50..100).contains(&x) { x / 2 } else { x }),
+        Norm::default(),
     );
     let end = summary(&line);
     assert_eq!(end["end"], "completed");
@@ -123,6 +131,7 @@ fn the_same_seed_finds_the_same_divergences() {
             (proptest::collection::vec(any::<u8>(), 0..8),),
             |(v,): &(Vec<u8>,)| value(v.iter().map(|&b| u32::from(b)).sum::<u32>()),
             |(v,): &(Vec<u8>,)| value(v.iter().map(|&b| u32::from(b & 0x7f)).sum::<u32>()),
+            Norm::default(),
         );
         (line, run.divergences())
     };
@@ -142,9 +151,10 @@ fn a_hang_is_reported_unshrunk_and_ends_the_search() {
                 if x % 10 == 7 {
                     std::thread::sleep(Duration::from_millis(400));
                 }
-                format!("{x:?}")
+                x.observe()
             })
         },
+        Norm::default(),
     );
     let end = summary(&line);
     assert_eq!(end["end"], "completed");
@@ -167,7 +177,7 @@ fn panics_agree_whatever_their_messages() {
                 if x > 200 {
                     panic!("big: {x}")
                 } else {
-                    format!("{x}")
+                    x.observe()
                 }
             })
         },
@@ -176,10 +186,11 @@ fn panics_agree_whatever_their_messages() {
                 if x > 200 {
                     panic!("too big")
                 } else {
-                    format!("{x}")
+                    x.observe()
                 }
             })
         },
+        Norm::default(),
     );
     let end = summary(&line);
     assert_eq!(
@@ -187,4 +198,140 @@ fn panics_agree_whatever_their_messages() {
         (&"completed".into(), &200.into())
     );
     assert!(run.divergences().is_empty());
+}
+
+/// Two observations of `a` and `b`, compared under `norm`.
+fn agree<A: Observe, B: Observe>(a: A, b: B, norm: Norm) -> bool {
+    norm.same(&a.observe(), &b.observe())
+}
+
+#[test]
+fn floats_agree_within_ulps_or_epsilon() {
+    let exact = Norm::default();
+    let ulps = |n| Norm {
+        float_ulps: Some(n),
+        ..Norm::default()
+    };
+    let epsilon = |e| Norm {
+        float_epsilon: Some(e),
+        ..Norm::default()
+    };
+    let next = f64::from_bits(1.0f64.to_bits() + 1);
+    assert!(!agree(1.0, next, exact));
+    assert!(agree(1.0, next, ulps(1)));
+    assert!(!agree(1.0, f64::from_bits(1.0f64.to_bits() + 2), ulps(1)));
+    // f32 counts its own ULPs.
+    let next32 = f32::from_bits(1.0f32.to_bits() + 1);
+    assert!(agree(1.0f32, next32, ulps(1)));
+    // Across zero: the smallest positive and negative floats are 2 ULPs apart.
+    assert!(agree(f64::from_bits(1), -f64::from_bits(1), ulps(2)));
+    assert!(!agree(f64::from_bits(1), -f64::from_bits(1), ulps(1)));
+    assert!(agree(0.1 + 0.2, 0.3, epsilon(1e-9)));
+    assert!(!agree(0.1, 0.2, epsilon(1e-9)));
+    // Exact text tells -0.0 from 0.0 and puts every NaN together; a tolerance joins the zeros.
+    assert!(!agree(-0.0, 0.0, exact));
+    assert!(agree(-0.0, 0.0, ulps(0)));
+    assert!(agree(f64::NAN, -f64::NAN, exact));
+    assert!(agree(f64::NAN, f64::NAN, epsilon(1.0)));
+    assert!(!agree(f64::NAN, 1.0, epsilon(1.0)));
+    assert!(agree(f64::INFINITY, f64::INFINITY, epsilon(1.0)));
+    assert!(!agree(f64::INFINITY, f64::MAX, ulps(1000)));
+    // Inside other values, and inside sets, which text order may have put apart.
+    assert!(agree(
+        Some(vec![(1u8, 0.3)]),
+        Some(vec![(1u8, 0.1 + 0.2)]),
+        epsilon(1e-9)
+    ));
+    assert!(!agree(
+        Some(vec![(1u8, 0.3)]),
+        Some(vec![(2u8, 0.3)]),
+        epsilon(1e-9)
+    ));
+    let a: HashMap<u8, f64> = [(1, 0.3), (2, 2.0)].into();
+    let b: HashMap<u8, f64> = [(1, 0.1 + 0.2), (2, 2.0)].into();
+    assert!(agree(a, b, epsilon(1e-9)));
+}
+
+#[test]
+fn unordered_lists_agree_as_multisets() {
+    let unordered = Norm {
+        unordered: true,
+        ..Norm::default()
+    };
+    assert!(!agree(vec![1, 2, 2], vec![2, 1, 2], Norm::default()));
+    assert!(agree(vec![1, 2, 2], vec![2, 1, 2], unordered));
+    assert!(!agree(vec![1, 2, 2], vec![2, 1, 1], unordered));
+    assert!(!agree(vec![1, 2], vec![2, 1, 1], unordered));
+    // Nested lists too, but not tuples.
+    assert!(agree(
+        vec![vec![1, 2], vec![3]],
+        vec![vec![3], vec![2, 1]],
+        unordered
+    ));
+    assert!(!agree((1, 2), (2, 1), unordered));
+}
+
+#[test]
+fn errors_can_agree_by_variant_only() {
+    let by_variant = Norm {
+        err_variant_only: true,
+        ..Norm::default()
+    };
+    let variant = |name: &str, detail: u8| Ov::Result {
+        ok: false,
+        value: Box::new(support::observe_fields(
+            name,
+            true,
+            support::Style::Tuple,
+            &[("0", &detail as &dyn Observe)],
+        )),
+    };
+    assert!(!Norm::default().same(&variant("Bad", 1), &variant("Bad", 2)));
+    assert!(by_variant.same(&variant("Bad", 1), &variant("Bad", 2)));
+    assert!(!by_variant.same(&variant("Bad", 1), &variant("Worse", 1)));
+    // An error that is not an enum: any two agree. `Ok` values are still compared.
+    assert!(agree(
+        Err::<u8, String>("a".into()),
+        Err::<u8, String>("b".into()),
+        by_variant
+    ));
+    assert!(!agree(Ok::<u8, String>(1), Ok::<u8, String>(2), by_variant));
+    assert!(!agree(
+        Ok::<u8, String>(1),
+        Err::<u8, String>("a".into()),
+        by_variant
+    ));
+    // A variant through serde: its name, from the JSON.
+    let json = |text: &str, variant: &str| Ov::Result {
+        ok: false,
+        value: Box::new(Ov::Json {
+            text: text.into(),
+            variant: Some(variant.into()),
+        }),
+    };
+    assert!(by_variant.same(&json(r#"{"bad":1}"#, "bad"), &json(r#"{"bad":2}"#, "bad")));
+}
+
+#[test]
+fn normalizers_decide_divergences() {
+    // The rebuild sums in another order: a float tolerance hides the difference.
+    let sum = |v: &[f64]| v.iter().sum::<f64>();
+    let rev = |v: &[f64]| v.iter().rev().sum::<f64>();
+    let strategy = (proptest::collection::vec(-1e6..1e6f64, 0..8),);
+    let search = |norm: Norm| {
+        let (run, _dir) = run(300, 4, 1000);
+        run.pair(
+            strategy.clone(),
+            |(v,): &(Vec<f64>,)| value(sum(v)),
+            |(v,): &(Vec<f64>,)| value(rev(v)),
+            norm,
+        );
+        run.divergences().len()
+    };
+    assert!(search(Norm::default()) > 0);
+    let relaxed = Norm {
+        float_epsilon: Some(1e-6),
+        ..Norm::default()
+    };
+    assert_eq!(search(relaxed), 0);
 }

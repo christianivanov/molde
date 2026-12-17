@@ -387,6 +387,61 @@ fn dur_diff() {
 }
 
 #[test]
+fn normalizers_added_after_the_rebuilds_apply() {
+    let dir = target("stats", "");
+    ok(dir.path(), &["extract"]);
+    ok(dir.path(), &["rebuild"]);
+    let divergences = |run: &Path, rebuild: &str| -> Vec<Value> {
+        fs::read_to_string(run.join("divergences.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|d| d["function"] == "crate::median" && d["rebuild"] == rebuild)
+            .collect()
+    };
+    // The rebuild that sorts with `partial_cmp` puts `-0.0` and `0.0` in the order it found
+    // them, and panics on NaN.
+    ok(dir.path(), &["diff"]);
+    let plain = divergences(&run_dir(dir.path()), "r04");
+    assert!(
+        plain.iter().any(|d| d["rebuilt"].get("value").is_some()),
+        "{plain:?}"
+    );
+
+    // Zero ULPs: `-0.0` and `0.0` agree, so only the panics are left.
+    let mut config = fs::read_to_string(dir.path().join("molde.toml")).unwrap();
+    config.push_str(
+        "\n[diff.normalize.\"crate::median\"]\nfloat_ulps = 0\n\
+         \n[diff.normalize.\"crate::nothing\"]\nunordered = true\n",
+    );
+    fs::write(dir.path().join("molde.toml"), config).unwrap();
+    // A second diff of the same run writes diff.json and divergences.jsonl again.
+    let out = molde(dir.path(), &["diff"]);
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("[diff.normalize.\"crate::nothing\"] names no function"),
+        "{stderr}"
+    );
+    let run = run_dir(dir.path());
+    let relaxed = divergences(&run, "r04");
+    assert!(!relaxed.is_empty());
+    for d in &relaxed {
+        assert!(d["rebuilt"].get("panic").is_some(), "{d}");
+        assert!(d["input"].as_str().unwrap().contains("NaN"), "{d}");
+    }
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("diff.json")).unwrap()).unwrap();
+    let median = report["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["path"] == "crate::median")
+        .unwrap();
+    assert_eq!(median["normalize"], serde_json::json!({"float_ulps": 0}));
+}
+
+#[test]
 fn diff_needs_successful_rebuilds() {
     let dir = target("tight", "");
     ok(dir.path(), &["extract"]);

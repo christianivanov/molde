@@ -493,7 +493,7 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   tests ran: an original that panics on overflow and a rebuild that wraps are a divergence.
 - **Observations and comparison.** A returned value is rendered as canonical text (a trait in the harness, `Debug`
   for leaves, hash maps and sets sorted by their text) and compared as text. So every `NaN` equals every other, and
-  `-0.0` differs from `0.0`; normalizers that relax this are T3.4. Two panics agree whatever their messages; two
+  `-0.0` differs from `0.0`; the float normalizers of T3.4 relax this. Two panics agree whatever their messages; two
   timeouts agree.
 - **One property per pair, as ADR-002 says, without shrinking yet** (`max_shrink_iters = 0`): the first divergence
   found is reported. The generator is seeded per pair from the run's seed, the function path and the rebuild id
@@ -585,6 +585,34 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   crate's own), and gets `serde_support.rs`.
 - **Obfuscated runs** skip targets that need the fallback: an obfuscated rebuild's derives read and write other
   names, so the mirror's JSON would not fit it (Q17).
+
+### Choices made in T3.4 where the spec was silent — §5.4.3
+
+- **Observations are trees.** The harness's `Observe` builds a small tree (text leaves, floats, lists, tuples, sets,
+  maps, `Option`, `Result`, the crate's structs and variants, serde JSON) instead of text. Its canonical text is the
+  same as before, and without normalizers two values agree exactly when their text is equal, so results without
+  `[diff.normalize]` do not change. With normalizers, the trees are compared.
+- **Floats** (`float_ulps` or `float_epsilon`): every NaN agrees with every other, `-0.0` with `0.0`, and an
+  infinity only with the same infinity (the largest finite float is one ULP from it, but overflowing or not is a
+  real difference). ULPs are counted in the value's own width (`f32` or `f64`); `float_ulps = 0` relaxes only the
+  zeros. Floats inside a type observed through serde are compared as JSON text, without tolerance.
+- **`unordered`** compares lists (vectors, slices, arrays, at any depth) as multisets, each item matched once with an
+  agreeing item. Tuples and the fields of structs keep their order. Sets and maps are always compared as multisets
+  once a normalizer is on, since a float tolerance can reorder items that their text sorted.
+- **`err_variant_only`**: two `Err`s agree when their values are the same variant of an enum of the crate (for a type
+  observed through serde, the JSON string or the only key of the object), whatever they hold. Errors that are not
+  enums (`String`, a struct) agree with each other: the `Err` is the only "variant" there is. `Ok` values are still
+  compared.
+- **`compare_panic_messages`** compares the messages of two panics; a panic whose payload is not a string has no
+  message, which matches only another such panic.
+- **Which configuration.** `molde diff` reads `[diff]` (budget, sizes, normalizers) from `molde.toml` as it is when
+  it runs, not from the run's `run.json`, so a normalizer added after looking at the divergences applies without new
+  rebuilds. `diff.json` records each target's normalizers (`normalize`, when not the default) next to the budget.
+  Keys are function paths, the defining path or the public one; a key that names no exercised function is a
+  warning.
+- **Floats are generated with NaN and the infinities.** `any::<f64>()` in proptest leaves them out, so the `stats`
+  rebuild that panics on NaN was only found through `-0.0`. Float strategies now draw from proptest's full float
+  range (NaN and infinities included), whole numbers from -100 to 100, and values between -1000 and 1000.
 
 ### License — §16
 

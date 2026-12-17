@@ -2,10 +2,12 @@
 //! (SPEC.md §5.4).
 
 use anyhow::{Context, bail};
-use molde_core::config::SandboxBackend;
+use std::collections::BTreeSet;
+
+use molde_core::config::{NormalizeConfig, SandboxBackend};
 use molde_core::run::RebuildId;
 use molde_diff::{
-    BUILD_TIMEOUT, DIFF_SCHEMA_VERSION, DiffReport, DivergenceRecord, End, HarnessSpec,
+    BUILD_TIMEOUT, DIFF_SCHEMA_VERSION, DiffReport, DivergenceRecord, End, HarnessSpec, Normalize,
     Observation, PairArgs, PairResult, PairRun, Planned, Sizes, TargetDiff, build,
     fetch_dependencies, generate, pair_limit, pair_seed, plan, run_pair,
 };
@@ -17,14 +19,29 @@ use molde_sandbox::{
 
 use crate::runs::{load_config, open_run};
 
+/// The harness's form of a `[diff.normalize]` entry.
+fn normalize(config: &NormalizeConfig) -> Normalize {
+    Normalize {
+        float_ulps: config.float_ulps,
+        float_epsilon: config.float_epsilon,
+        unordered: config.unordered,
+        err_variant_only: config.err_variant_only,
+        compare_panic_messages: config.compare_panic_messages,
+    }
+}
+
 pub struct Options {
     pub run: Option<String>,
 }
 
 pub fn diff(options: &Options) -> anyhow::Result<()> {
-    let (_, root) = load_config()?;
+    let (current, root) = load_config()?;
     let (layout, manifest) = open_run(&root, options.run.as_deref())?;
     let config = manifest.config.clone();
+    // `[diff]` comes from molde.toml as it is now, not from the run: comparing again is cheap,
+    // and a normalizer added after a run applies without new rebuilds. diff.json records what
+    // was used.
+    let diff = &current.diff;
     let rebuilds: Vec<RebuildId> = manifest.successful_rebuilds().map(|r| r.id).collect();
     if rebuilds.is_empty() {
         bail!(
@@ -39,12 +56,23 @@ pub fn diff(options: &Options) -> anyhow::Result<()> {
 
     let mut targets = Vec::new();
     let mut results = Vec::new();
+    let mut unused: BTreeSet<&String> = diff.normalize.keys().collect();
     for planned in plan(&report) {
         match planned {
-            Planned::Exercised(target) => {
+            Planned::Exercised(mut target) => {
+                // Named by the path where it is defined or by the one users write.
+                let key = [&target.path, &target.orig_path]
+                    .into_iter()
+                    .find(|p| diff.normalize.contains_key(*p))
+                    .cloned();
+                if let Some(key) = key {
+                    unused.remove(&key);
+                    target.normalize = normalize(&diff.normalize[&key]);
+                }
                 results.push(TargetDiff {
                     path: target.path.clone(),
                     skipped: None,
+                    normalize: target.normalize,
                     pairs: Vec::new(),
                 });
                 targets.push((results.len() - 1, target));
@@ -52,11 +80,16 @@ pub fn diff(options: &Options) -> anyhow::Result<()> {
             Planned::Skipped { path, reason } => results.push(TargetDiff {
                 path,
                 skipped: Some(reason),
+                normalize: Normalize::default(),
                 pairs: Vec::new(),
             }),
         }
     }
-    let diff = &config.diff;
+    for path in unused {
+        eprintln!(
+            "warning: [diff.normalize.\"{path}\"] names no function that the harness exercises"
+        );
+    }
     let mut out = DiffReport {
         schema_version: DIFF_SCHEMA_VERSION,
         cases_per_fn: diff.cases_per_fn,

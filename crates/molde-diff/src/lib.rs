@@ -11,9 +11,9 @@
 //!
 //! Each call runs in a thread of its own with a deadline: a call returns a value, panics, or
 //! times out, and the two sides agree when they did the same thing (equal values, compared as
-//! canonical text). Each divergence is shrunk to a minimal input by proptest. The crate's own
-//! types are generated as mirrors and built structurally on each side (`types`). Normalizers
-//! (T3.4) come later.
+//! canonical text, or structurally under the function's normalizers, [`Normalize`]). Each
+//! divergence is shrunk to a minimal input by proptest. The crate's own types are generated as
+//! mirrors and built structurally on each side, or through serde (`types`).
 
 mod codegen;
 mod result;
@@ -26,8 +26,8 @@ use molde_extract::{ExtractReport, RenameMap};
 use molde_sandbox::SandboxError;
 
 pub use codegen::{
-    HARNESS_NAME, HarnessSpec, HarnessTarget, ORIG, PROPTEST_VERSION, SUPPORT, Sizes, generate,
-    main_rs, owned, strategy, unsupported,
+    HARNESS_NAME, HarnessSpec, HarnessTarget, Normalize, ORIG, PROPTEST_VERSION, SUPPORT, Sizes,
+    generate, main_rs, owned, strategy, unsupported,
 };
 pub use result::{
     DIFF_SCHEMA_VERSION, DiffReport, Divergence, DivergenceRecord, End, Observation, PairResult,
@@ -65,7 +65,7 @@ pub(crate) fn io(path: &Path, source: std::io::Error) -> DiffError {
 }
 
 /// What the harness does with one target of `extract.json`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Planned {
     Exercised(HarnessTarget),
     Skipped { path: String, reason: String },
@@ -97,6 +97,7 @@ pub fn plan(report: &ExtractReport) -> Vec<Planned> {
                 orig_path: public.clone(),
                 rebuild_path: rebuild_path(public, report.renames.as_ref()),
                 signature: signature.clone(),
+                normalize: Normalize::default(),
             })
         })
         .collect()

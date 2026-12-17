@@ -85,6 +85,12 @@ Types that cannot be built field by field but derive serde's traits still go thr
 the mirror's JSON, and a `prop_filter` keeps the values the original accepts, so shrinking stays within valid
 inputs. Details: OPEN_QUESTIONS, "Choices made in T3.3 part 2".
 
+## Built in T3.4
+
+The property is still "the two sides agree", but agreement is per function: observations are trees, compared as text
+by default and structurally under `[diff.normalize]`, so shrinking looks for minimal inputs on which the normalized
+observations differ. Details: OPEN_QUESTIONS, "Choices made in T3.4".
+
 ## Alternatives considered
 
 - **quickcheck.** Simpler, but shrinking is per type rather than integrated, which gives worse minimal inputs for

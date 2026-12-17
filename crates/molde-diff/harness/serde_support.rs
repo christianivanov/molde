@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::support::{Json, json_string, serde_text};
+use crate::support::{Json, Ov, json_string, serde_text};
 
 /// Whether `T`'s `Deserialize` accepts the mirror `value`. Strategies keep only the values the
 /// original accepts.
@@ -27,17 +27,23 @@ pub fn build<T: DeserializeOwned>(value: &dyn Json, name: &str) -> T {
     }
 }
 
-/// Writes `value` as JSON with object keys sorted, so that the original and a rebuild that put
-/// the same entries in another order write the same text. serde_json writes `NaN` and the
-/// infinities as `null`.
-pub fn observe<T: Serialize + ?Sized>(value: &T, out: &mut String) {
+/// Observes `value` as JSON with object keys sorted, so that the original and a rebuild that
+/// put the same entries in another order give the same text. serde_json writes `NaN` and the
+/// infinities as `null`. An enum's variant is its name as serde writes it: a string, or the
+/// only key of an object.
+pub fn observe<T: Serialize + ?Sized>(value: &T) -> Ov {
     match serde_json::to_value(value) {
-        Ok(value) => canonical(&value, out),
-        Err(error) => {
-            out.push_str("<Serialize failed: ");
-            out.push_str(&error.to_string());
-            out.push('>');
+        Ok(value) => {
+            let variant = match &value {
+                Value::String(name) => Some(name.clone()),
+                Value::Object(map) if map.len() == 1 => map.keys().next().cloned(),
+                _ => None,
+            };
+            let mut text = String::new();
+            canonical(&value, &mut text);
+            Ov::Json { text, variant }
         }
+        Err(error) => Ov::Text(format!("<Serialize failed: {error}>")),
     }
 }
 

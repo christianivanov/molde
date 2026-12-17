@@ -34,7 +34,7 @@ pub const ORIG: &str = "orig";
 pub const HARNESS_NAME: &str = "molde-harness";
 
 /// A function the harness exercises.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HarnessTarget {
     /// Its path with the original names, such as `crate::stats::median`.
     pub path: String,
@@ -43,6 +43,52 @@ pub struct HarnessTarget {
     /// How a rebuild's users name it: different when the run is obfuscated.
     pub rebuild_path: String,
     pub signature: FnSignature,
+    /// How its results are compared (`[diff.normalize]`).
+    pub normalize: Normalize,
+}
+
+/// How to compare a function's results (SPEC.md §5.4.3): `[diff.normalize."<path>"]`. The
+/// default compares canonical text, and panics by the fact alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Normalize {
+    /// Floats agree when at most this many ULPs apart, in their own width.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub float_ulps: Option<u32>,
+    /// Floats agree when at most this far apart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub float_epsilon: Option<f64>,
+    /// Lists (vectors, slices, arrays) agree when they hold the same items in any order.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unordered: bool,
+    /// Two `Err`s agree when they are the same enum variant, whatever it holds.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub err_variant_only: bool,
+    /// Two panics agree only with the same message.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compare_panic_messages: bool,
+}
+
+impl Normalize {
+    /// Whether this is the default comparison.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The harness's `support::Norm` for it, as Rust code.
+    fn code(&self) -> String {
+        let option =
+            |v: Option<String>| v.map_or_else(|| "None".to_owned(), |v| format!("Some({v})"));
+        format!(
+            "support::Norm {{ float_ulps: {}, float_epsilon: {}, unordered: {}, \
+             err_variant_only: {}, compare_panic_messages: {} }}",
+            option(self.float_ulps.map(|u| u.to_string())),
+            option(self.float_epsilon.map(|e| format!("{e:?}_f64"))),
+            self.unordered,
+            self.err_variant_only,
+            self.compare_panic_messages
+        )
+    }
 }
 
 /// Bounds on generated values.
@@ -253,7 +299,7 @@ fn entry(
         }
         format!(
             "|x: &In| {{\n            let x = x.clone();\n            run.call(move || {{\n                \
-             let {names} = x;{build}\n                support::observe(&{}({args}))\n            }})\n        }}",
+             let {names} = x;{build}\n                support::Observe::observe(&{}({args}))\n            }})\n        }}",
             rust_path(dep, path)
         )
     };
@@ -271,8 +317,11 @@ fn entry(
             call(id, &target.rebuild_path)
         );
     }
-    text.push_str(
-        "        _ => return None,\n    };\n    Some(run.pair(strategy, call_orig, call_rebuild))\n}\n\n",
+    let _ = write!(
+        text,
+        "        _ => return None,\n    }};\n    \
+         Some(run.pair(strategy, call_orig, call_rebuild, {}))\n}}\n\n",
+        target.normalize.code()
     );
     text
 }
@@ -388,7 +437,7 @@ mod tests {
         assert_eq!(owned(&slice), "Vec<f64>");
         assert_eq!(
             strategy(&slice, SIZES),
-            "proptest::collection::vec(any::<f64>(), 0..=8)"
+            "proptest::collection::vec(support::float_f64(), 0..=8)"
         );
         let text = ty(r#"{"kind":"ref","to":{"kind":"str"}}"#);
         assert_eq!(owned(&text), "String");
@@ -424,8 +473,21 @@ mod tests {
                 ],
                 output: Ty::String,
             },
+            normalize: Normalize {
+                float_epsilon: Some(1e-9),
+                unordered: true,
+                ..Normalize::default()
+            },
         };
         let main = main_rs(&[target], &["r00", "r01"], SIZES, &[], None);
+        assert!(
+            main.contains(
+                "run.pair(strategy, call_orig, call_rebuild, support::Norm { float_ulps: None, \
+                 float_epsilon: Some(1e-9_f64), unordered: true, err_variant_only: false, \
+                 compare_panic_messages: false })"
+            ),
+            "{main}"
+        );
         assert!(main.contains("support::main(&[t0]);"), "{main}");
         assert!(main.contains("type In = (String, usize);"), "{main}");
         assert!(
@@ -433,12 +495,12 @@ mod tests {
             "{main}"
         );
         assert!(
-            main.contains("support::observe(&orig::slugify(&a0, a1))"),
+            main.contains("support::Observe::observe(&orig::slugify(&a0, a1))"),
             "{main}"
         );
         assert!(main.contains("\"r01\" => Box::new("), "{main}");
         assert!(
-            main.contains("support::observe(&r01::f1(&a0, a1))"),
+            main.contains("support::Observe::observe(&r01::f1(&a0, a1))"),
             "{main}"
         );
     }
@@ -535,6 +597,7 @@ mod tests {
                 }],
                 output: ty(r#"{"kind":"vec","of":{"kind":"user","path":"crate::geo::Point"}}"#),
             },
+            normalize: Normalize::default(),
         };
         let renames = RenameMap {
             crate_name: "geo".into(),
@@ -574,7 +637,7 @@ mod tests {
         // Observed with the original names on both sides.
         assert!(main.contains("impl Observe for r00::m1::Type2 {"), "{main}");
         assert!(
-            main.contains("r00::m1::Type1::Variant1 { field_1: f0 } => support::observe_fields(out, \"Poly\", Style::Named, &[(\"points\", f0 as &dyn Observe)]),"),
+            main.contains("r00::m1::Type1::Variant1 { field_1: f0 } => support::observe_fields(\"Poly\", true, Style::Named, &[(\"points\", f0 as &dyn Observe)]),"),
             "{main}"
         );
     }

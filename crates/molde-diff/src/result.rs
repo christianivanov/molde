@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::codegen::Normalize;
+
 /// The `diff.json` schema version. 2: divergences are shrunk, several per pair, and listed in
 /// `divergences.jsonl`; `diff.json` counts them.
 pub const DIFF_SCHEMA_VERSION: u32 = 2;
@@ -24,6 +26,9 @@ pub struct TargetDiff {
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
+    /// How its results were compared, when not by default (`[diff.normalize]`).
+    #[serde(default, skip_serializing_if = "Normalize::is_default")]
+    pub normalize: Normalize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pairs: Vec<PairResult>,
 }

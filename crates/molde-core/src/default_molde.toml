@@ -34,7 +34,8 @@ max_collection_len = 64
 max_string_len = 64
 timeout_ms = 200
 
-# Per-function normalizers, for example:
+# Per-function normalizers, read when `molde diff` runs (so they apply to an existing run), for
+# example:
 # [diff.normalize."crate::stats::mean"]
 # float_ulps = 4                # or float_epsilon = 1e-9, not both
 # unordered = true              # compare collections as multisets

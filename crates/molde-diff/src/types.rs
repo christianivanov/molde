@@ -227,6 +227,7 @@ impl<'a> Types<'a> {
         };
         match ty {
             Ty::Prim { name } if name.starts_with(['i', 'u']) => format!("support::int_{name}()"),
+            Ty::Prim { name } if name.starts_with('f') => format!("support::float_{name}()"),
             Ty::Prim { name } => format!("any::<{name}>()"),
             Ty::Unit => "Just(())".into(),
             Ty::String | Ty::Str => format!("support::string({})", sizes.max_string_len),
@@ -403,7 +404,7 @@ impl<'a> Types<'a> {
                 let pattern = format!("{name}({})", binders(f).join(", "));
                 (
                     format!(
-                        "{pattern} => support::observe_fields(out, {:?}, {}, &[{}]),",
+                        "{pattern} => support::observe_fields({:?}, false, {}, &[{}]),",
                         display(&def.name),
                         style(f),
                         field_list(f, "Observe")
@@ -426,7 +427,7 @@ impl<'a> Types<'a> {
                     let pattern = format!("{name}::V{i}({})", binders(&v.fields).join(", "));
                     let _ = write!(
                         o,
-                        "\n            {pattern} => support::observe_fields(out, {:?}, {}, &[{}]),",
+                        "\n            {pattern} => support::observe_fields({:?}, true, {}, &[{}]),",
                         display(&v.name),
                         style(&v.fields),
                         field_list(&v.fields, "Observe")
@@ -461,7 +462,7 @@ impl<'a> Types<'a> {
         };
         let _ = write!(
             out,
-            "impl Observe for {name} {{\n    fn observe(&self, out: &mut String) {{\n        \
+            "impl Observe for {name} {{\n    fn observe(&self) -> support::Ov {{\n        \
              match self {{ {observe_arms} }}\n    }}\n}}\n\
              impl Json for {name} {{\n    fn json(&self, out: &mut String) {{\n        \
              match self {{ {json_arms} }}\n    }}\n}}\n\
@@ -493,8 +494,8 @@ impl<'a> Types<'a> {
         if via_serde(def) {
             return format!(
                 "fn {dep}_u{id}(m: U{id}) -> {path} {{\n    serde_support::build(&m, {:?})\n}}\n\
-                 impl Observe for {path} {{\n    fn observe(&self, out: &mut String) {{\n        \
-                 serde_support::observe(self, out)\n    }}\n}}\n\n",
+                 impl Observe for {path} {{\n    fn observe(&self) -> support::Ov {{\n        \
+                 serde_support::observe(self)\n    }}\n}}\n\n",
                 def.path
             );
         }
@@ -510,7 +511,7 @@ impl<'a> Types<'a> {
                 );
                 let _ = write!(
                     observe,
-                    "{} => support::observe_fields(out, {:?}, {}, &[{}]),",
+                    "{} => support::observe_fields({:?}, false, {}, &[{}]),",
                     self.destructure(&path, fields, dep),
                     display(&def.name),
                     style(fields),
@@ -528,7 +529,7 @@ impl<'a> Types<'a> {
                     );
                     let _ = write!(
                         observe,
-                        "\n            {} => support::observe_fields(out, {:?}, {}, &[{}]),",
+                        "\n            {} => support::observe_fields({:?}, true, {}, &[{}]),",
                         self.destructure(&variant, &v.fields, dep),
                         display(&v.name),
                         style(&v.fields),
@@ -539,7 +540,7 @@ impl<'a> Types<'a> {
         }
         format!(
             "fn {dep}_u{id}(m: U{id}) -> {path} {{\n    match m {{ {convert} }}\n}}\n\
-             impl Observe for {path} {{\n    fn observe(&self, out: &mut String) {{\n        \
+             impl Observe for {path} {{\n    fn observe(&self) -> support::Ov {{\n        \
              match self {{ {observe} }}\n    }}\n}}\n\n"
         )
     }
