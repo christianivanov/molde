@@ -27,6 +27,7 @@ pub struct Config {
     pub rebuild: RebuildConfig,
     pub sandbox: SandboxConfig,
     pub diff: DiffConfig,
+    pub calibrate: CalibrateConfig,
     pub classify: ClassifyConfig,
     pub propose: ProposeConfig,
 }
@@ -330,6 +331,25 @@ impl From<ConsensusK> for RawConsensusK {
     }
 }
 
+/// `[calibrate]`: the sensitivity check (SPEC.md §5.4).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CalibrateConfig {
+    /// Mutants per function, at most.
+    pub mutants_per_fn: u32,
+    /// The share of a function's mutants the harness must catch for its silence to count.
+    pub min_kill_rate: f64,
+}
+
+impl Default for CalibrateConfig {
+    fn default() -> Self {
+        Self {
+            mutants_per_fn: 8,
+            min_kill_rate: 0.5,
+        }
+    }
+}
+
 /// `[propose]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -496,6 +516,17 @@ impl Config {
                     format!("must be a positive number, got {epsilon}"),
                 );
             }
+        }
+
+        let calibrate = &self.calibrate;
+        if calibrate.mutants_per_fn == 0 {
+            issues.push("calibrate.mutants_per_fn", "must be at least 1");
+        }
+        if !(0.0..=1.0).contains(&calibrate.min_kill_rate) {
+            issues.push(
+                "calibrate.min_kill_rate",
+                format!("must be between 0 and 1, got {}", calibrate.min_kill_rate),
+            );
         }
 
         if let ConsensusK::Fixed(k) = self.classify.consensus_k
@@ -712,6 +743,9 @@ generalize = true
             [diff.normalize."crate::f"]
             float_ulps = 4
             float_epsilon = 0.0
+            [calibrate]
+            mutants_per_fn = 0
+            min_kill_rate = 1.5
             "#,
         );
         assert_eq!(
@@ -731,6 +765,8 @@ generalize = true
                 "diff.timeout_ms",
                 "diff.normalize.\"crate::f\"",
                 "diff.normalize.\"crate::f\".float_epsilon",
+                "calibrate.mutants_per_fn",
+                "calibrate.min_kill_rate",
             ]
         );
     }

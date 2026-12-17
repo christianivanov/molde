@@ -26,20 +26,6 @@ so most results will be statistically indistinguishable from each other.
 from the original, averaged over rebuilds. Keep `tightness(f)` as the headline, but use the rate to rank functions.
 *Decide by:* T4.3.
 
-### Q3. Weak generators produce false tightness — §5.4.1, §5.4 (calibration)
-
-`any::<String>()` given to `parse_duration` yields `Err` on both sides almost every time, so original and rebuild
-"agree". The sensitivity check does not catch this well: simple AST mutants are easier to kill than real semantic
-differences on structured inputs.
-
-*Proposal:* seed the generators with the literals in the visible tests (a dictionary), and mutate them. Report, per
-function, the share of generated inputs that reach an `Ok`/non-trivial path in the original.
-*Partly done in T3.1:* the generators are no longer uniform. Strings are mostly printable ASCII, sometimes any
-Unicode, sometimes a mix; integers mix uniform values, small ones (−1000..=1000) and the extremes (0, `MIN`, `MAX`).
-On the fixtures, uniform `u32` missed the `buggy` gap (multiples of 400) in one rebuild out of five; `0` now finds it
-at once. The dictionary of test literals waits for the calibration, which can measure whether it is needed.
-*Decide by:* T3.5.
-
 ### Q4. Rebuilds are not really independent — §5.3, §5.5
 
 N rebuilds by the same model with the same prompt tend to converge on the same implementation. This understates gaps,
@@ -121,6 +107,27 @@ many tests compare `Debug` or serialized text on the benchmark crates first.
 *Decide by:* T6.1 (obfuscation on by default).
 
 ## Resolved
+
+### Q3. Weak generators produce false tightness — §5.4.1, §5.4 (calibration)
+
+`any::<String>()` given to `parse_duration` yields `Err` on both sides almost every time, so original and rebuild
+"agree".
+*Decision (T3.5):* the generators are seeded with a dictionary: the crate's own literals. The calibration measured the
+need. Before the dictionary, the seven fixtures calibrated at 7/8, 8/8, 2/2, 1/1, 5/6, 4/4 and 2/2 mutants caught.
+`dur`'s survivor was `let mut total = 0` changed to `1`, which changes every successful parse: in 2000 generated
+strings, not one was a valid duration. With the dictionary, `dur` catches 8 of 8. `slug`'s survivor is an equivalent
+mutant (`pending_hyphen` starting `true` is undone by `!slug.is_empty()`), which no generator can catch.
+The dictionary holds the string, character, UTF-8 byte-string and integer literals of the original's `src/`, `tests/`
+and doctests, including those inside macro invocations (`assert_eq!(parse("5m"), …)`), whose tokens are read as
+they are. Docs and other attributes are left out. It has at most 256 strings (the shortest) and 256 integers (the
+smallest magnitudes). In the harness, strings draw from it with weight 3 out of 10: one to three literals joined,
+now and then with a short token string among them. Integers draw the literals that fit their type, give or take one,
+with weight 3 out of 14, and shrink toward zero by binary search like any other integer: drawn with `select`, they
+only shrank toward the first literal, and the serde test's minimal refused percentage went from 51 to the literal 100.
+The literals come from all the tests, hidden ones included. That is no leak: the agents never see the harness's
+inputs, and the inputs are the same for every side.
+*Still open:* the share of generated inputs that reach an `Ok` (or non-trivial) path in the original, reported per
+function, as a second measure of the generator besides the mutants.
 
 ### Q15. Serde derives behind a feature flag — §5.1.2
 
@@ -613,6 +620,44 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
 - **Floats are generated with NaN and the infinities.** `any::<f64>()` in proptest leaves them out, so the `stats`
   rebuild that panics on NaN was only found through `-0.0`. Float strategies now draw from proptest's full float
   range (NaN and infinities included), whole numbers from -100 to 100, and values between -1000 and 1000.
+
+### Choices made in T3.5 where the spec was silent — §5.4 (self-calibration), §10, §12
+
+- **`molde calibrate [--run <id>]`** works on a run after `molde extract`, with no rebuilds needed: the calibration is
+  about the original and the harness alone. Like `molde diff`, it takes `[diff]` (budget, sizes, normalizers) and
+  `[calibrate]` from `molde.toml` as it is when it runs. It writes `calibration.json` in the run directory, and the
+  mutant crate and its harness under `calibration/`. Exit code 3 when a function is nondeterministic or its generator
+  weak; skipped functions and functions with no mutant do not fail it.
+- **Identity.** The original against a verbatim copy of it (`c00`), with the full budget and the same seed scheme as
+  `molde diff`. Any divergence makes the function `nondeterministic`, and its mutants are not run.
+- **Sensitivity: mutant schemata.** All the mutants live in one copy of the crate, compiled once: a mutated expression
+  `e` becomes `(if crate::__molde_mutants::is(N) { e' } else { e })`, and the harness turns mutant `N` on (an atomic)
+  before each call. Each mutant is a pair `mNNN` of the harness, run until its first divergence (a 7th harness
+  argument, the maximum number of divergences). A mutant is caught when some input makes it diverge from the
+  original, survives when the whole budget ran without one, and is unknown otherwise (the pair hung or died).
+- **Operators.** Comparisons (`<`/`<=`, `>`/`>=`, `==`/`!=`), `&&`/`||`, `if c` to `if !(c)` (not `if let`), integer
+  literals one step toward zero (`0` to `1`), `true`/`false`, `+`/`-` and `*`/`/` (and their `=` forms), `..`/`..=`, a
+  `!` or a unary `-` removed, and method mirrors (`max`/`min`, `checked_add`/`checked_sub` and the other `_add`/`_sub`
+  pairs, `starts_with`/`ends_with`, `strip_prefix`/`strip_suffix`, `trim_start`/`trim_end`, `first`/`last`,
+  `find`/`rfind`, `split_first`/`split_last`). Patterns, types, array lengths, generic arguments, nested items, macro
+  arguments, `const` blocks and `const fn` bodies are not mutated. Without the last five groups, `range` and `tight`
+  had no mutant at all.
+- **Mutants that do not compile are dropped.** The types are not known when mutating, so `String + &str` becomes
+  `String - &str`. The harness is built with `--message-format=short`; each error in the mutant crate is mapped to
+  the innermost switch around it, those mutants are left out (the others keep their ids, and the harness keeps their
+  entries), and the crate is built again, at most 4 more times. An error outside every switch fails the calibration.
+  `calibration.json` counts the dropped mutants per function (`dropped`).
+- **How many, and how many must be caught.** `[calibrate] mutants_per_fn = 8`, chosen by the run's seed among a
+  function's places when it has more; `min_kill_rate = 0.5`. A function at or above it is `calibrated`, below it
+  `weak`; with no mutant, `unmeasured`. On the fixtures every function is at 5/6 or above, and the one survivor left
+  is an equivalent mutant (Q3), so 0.5 flags a generator that misses half of the simple mutants, not one that misses
+  an equivalent one.
+- **Lints are capped** (`--cap-lints=warn`, passed as `--config build.rustflags=…` to both `cargo build` and
+  `cargo run`, so `run` does not build again) in every harness, `molde diff` included: a crate's `#![deny(...)]` must
+  not stop the harness over a lint in a mutant, or in a newer toolchain.
+- **Not yet:** SPEC §5.4 also runs the calibration at the start of `molde run`, which comes with that command (M5).
+  Excluding or normalizing nondeterministic functions automatically is left to the user for now (`[diff.normalize]`
+  or `[target] exclude`).
 
 ### License — §16
 

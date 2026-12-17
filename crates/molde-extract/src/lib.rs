@@ -8,10 +8,12 @@ use std::path::PathBuf;
 
 mod attrs;
 mod blank;
+mod dictionary;
 mod doctest;
 mod eligibility;
 mod glob;
 mod index;
+mod mutate;
 mod obfuscate;
 mod output;
 mod report;
@@ -22,8 +24,12 @@ mod source;
 mod split;
 
 pub use blank::{BlankReason, FnAction, FnChange};
+pub use dictionary::{DICTIONARY_LIMIT, Dictionary, dictionary, dictionary_of};
 pub use eligibility::{ProblemKind, TypeProblem};
 pub use glob::{FnFilter, PathGlob};
+pub use mutate::{
+    MUTANTS_MODULE, Mutant, MutantPlan, MutationTarget, Operator, mutant_at, mutants,
+};
 pub use obfuscate::{NEW_CRATE_NAME, RenameMap};
 pub use output::{
     BlankCrate, BlankOptions, HIDDEN_MANIFEST, blank_crate, doctests_as_tests, original_crate,

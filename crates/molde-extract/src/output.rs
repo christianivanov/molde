@@ -491,7 +491,7 @@ fn unique_name(id: &str, taken: &mut BTreeSet<String>) -> String {
 }
 
 /// The `.rs` files under `dir` (relative to `root`), if it exists.
-fn rust_files(root: &Path, dir: &Path) -> Result<Vec<PathBuf>, ExtractError> {
+pub(crate) fn rust_files(root: &Path, dir: &Path) -> Result<Vec<PathBuf>, ExtractError> {
     if !root.join(dir).is_dir() {
         return Ok(Vec::new());
     }
@@ -542,7 +542,7 @@ fn prepare_output(out: &Path) -> Result<(), ExtractError> {
     fs::create_dir_all(out).map_err(io)
 }
 
-fn parse(root: &Path, path: &Path) -> Result<syn::File, ExtractError> {
+pub(crate) fn parse(root: &Path, path: &Path) -> Result<syn::File, ExtractError> {
     let full = root.join(path);
     let text =
         fs::read_to_string(&full).map_err(|source| ExtractError::Io { path: full, source })?;

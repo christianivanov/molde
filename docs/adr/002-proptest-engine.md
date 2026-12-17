@@ -91,6 +91,14 @@ The property is still "the two sides agree", but agreement is per function: obse
 by default and structurally under `[diff.normalize]`, so shrinking looks for minimal inputs on which the normalized
 observations differ. Details: OPEN_QUESTIONS, "Choices made in T3.4".
 
+## Built in T3.5
+
+The harness calibrates itself (SPEC §5.4). The original runs against a verbatim copy of itself, then against mutants of
+itself. All the mutants live in one copy of the crate behind a run-time switch, and those that do not compile are
+dropped from the compiler's errors. String and integer strategies also draw from the original's own literals (a
+dictionary), which the calibration showed to be needed (OPEN_QUESTIONS Q3). Details: OPEN_QUESTIONS, "Choices made in
+T3.5".
+
 ## Alternatives considered
 
 - **quickcheck.** Simpler, but shrinking is per type rather than integrated, which gives worse minimal inputs for

@@ -42,6 +42,12 @@ timeout_ms = 200
 # err_variant_only = true       # compare Err values by variant only
 # compare_panic_messages = true # by default only the fact of a panic is compared
 
+[calibrate]
+# Mutants of each function that the harness must tell from the original (sensitivity check).
+mutants_per_fn = 8
+# The share of them it must catch; below it, the function gets no tightness value.
+min_kill_rate = 0.5
+
 [classify]
 # Rebuilds that must agree for a "surprise": "auto" (ceil(2n/3), at least 3) or a number.
 consensus_k = "auto"

@@ -6,8 +6,10 @@
 //! - `2`: usage or configuration error
 //! - `3`: calibration failed, results are untrusted
 
+mod calibrate;
 mod diff;
 mod extract;
+mod harness;
 mod rebuild;
 mod runs;
 
@@ -20,6 +22,8 @@ use molde_core::config::{CONFIG_FILE_NAME, Config};
 
 /// Exit code for usage or configuration errors. Clap uses the same code for bad arguments.
 const EXIT_USAGE: u8 = 2;
+/// Exit code when the calibration failed: the results cannot be trusted.
+const EXIT_UNCALIBRATED: u8 = 3;
 
 /// Measure how tightly your tests pin down your code's behavior.
 #[derive(Debug, Parser)]
@@ -54,7 +58,11 @@ enum Command {
         allow_unsandboxed: bool,
     },
     /// Run the identity and sensitivity checks
-    Calibrate,
+    Calibrate {
+        /// The run to calibrate, such as 2026-12-13T01-50-00Z (default: the latest)
+        #[arg(long)]
+        run: Option<String>,
+    },
     /// Run the differential harness
     Diff {
         /// The run to compare, such as 2026-12-13T01-50-00Z (default: the latest)
@@ -101,8 +109,8 @@ impl Command {
             Command::Extract
             | Command::Rebuild { .. }
             | Command::Init { .. }
-            | Command::Diff { .. } => None,
-            Command::Calibrate => Some("T3.5"),
+            | Command::Diff { .. }
+            | Command::Calibrate { .. } => None,
             Command::Classify => Some("T4.2"),
             Command::Report { .. } => Some("T4.3"),
             Command::Propose { .. } => Some("T5.1"),
@@ -128,6 +136,11 @@ fn main() -> ExitCode {
             allow_unsandboxed,
         }),
         Command::Diff { run } => diff::diff(&diff::Options { run }),
+        Command::Calibrate { run } => match calibrate::calibrate(&calibrate::Options { run }) {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::from(EXIT_UNCALIBRATED),
+            Err(err) => Err(err),
+        },
         other => {
             let task = other
                 .task()

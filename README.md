@@ -409,7 +409,7 @@ actual spend. Measuring that cost is hypothesis H5.
 | M0 | Workspace, configuration, [ADRs](docs/adr/) | done |
 | M1 | Extraction: blank crate, test split, obfuscation | done |
 | M2 | Sandbox and agents (mock, Claude Code, API) | in progress |
-| M3 | Differential harness and calibration | in progress |
+| M3 | Differential harness and calibration | done |
 | M4 | Classification, metrics, reports | |
 | M5 | Proposals, kill-check, closed loop | |
 | M6 | Contamination probe | |

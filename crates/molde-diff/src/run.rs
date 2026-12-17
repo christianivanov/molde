@@ -27,14 +27,70 @@ pub fn pair_limit(cases: u32, timeout_ms: u64) -> Duration {
     PAIR_OVERHEAD + Duration::from_millis(timeout_ms.saturating_mul(2 * u64::from(cases)))
 }
 
+/// Lints never stop the harness: the copies it builds keep the crate's `#![deny(...)]`, which a
+/// newer toolchain or a mutant may trip. The same flags for `build` and `run`, so that `run`
+/// does not build again.
+const CAP_LINTS: [&str; 2] = ["--config", "build.rustflags=[\"--cap-lints=warn\"]"];
+
 /// Builds the harness in `sandbox`, whose workspace is the harness directory.
 pub fn build(sandbox: &mut Sandbox) -> Result<(), DiffError> {
-    let out = sandbox.exec(&["cargo", "build", "--quiet"], None, BUILD_TIMEOUT)?;
+    let out = sandbox.exec(
+        &["cargo", "build", "--quiet", CAP_LINTS[0], CAP_LINTS[1]],
+        None,
+        BUILD_TIMEOUT,
+    )?;
     if out.success() {
         Ok(())
     } else {
         Err(DiffError::Build(tail(&out.stderr.text(), 30)))
     }
+}
+
+/// Where the compiler put an error, as `--message-format=short` prints it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorAt {
+    /// The file, as cargo prints it (relative to the harness, or absolute).
+    pub file: String,
+    /// From 1.
+    pub line: usize,
+    /// From 1.
+    pub column: usize,
+}
+
+/// Like [`build`], but a failed build gives where its errors are, to drop the mutants that do
+/// not compile: `Ok(None)` when it built, `Ok(Some((errors, tail)))` when not.
+pub fn build_locating(sandbox: &mut Sandbox) -> Result<Option<(Vec<ErrorAt>, String)>, DiffError> {
+    let out = sandbox.exec(
+        &[
+            "cargo",
+            "build",
+            "--quiet",
+            "--message-format=short",
+            CAP_LINTS[0],
+            CAP_LINTS[1],
+        ],
+        None,
+        BUILD_TIMEOUT,
+    )?;
+    if out.success() {
+        return Ok(None);
+    }
+    let text = out.stderr.text();
+    Ok(Some((errors_at(&text), tail(&text, 30))))
+}
+
+/// The errors in short-format compiler output: `file:line:column: error...`.
+fn errors_at(text: &str) -> Vec<ErrorAt> {
+    text.lines()
+        .filter_map(|line| {
+            let (place, _) = line.split_once(": error")?;
+            let mut parts = place.rsplitn(3, ':');
+            let column = parts.next()?.parse().ok()?;
+            let line = parts.next()?.parse().ok()?;
+            let file = parts.next()?.to_owned();
+            Some(ErrorAt { file, line, column })
+        })
+        .collect()
 }
 
 /// Downloads the harness's dependencies on the host (`cargo fetch`, which writes `Cargo.lock`),
@@ -80,6 +136,8 @@ pub struct PairArgs<'a> {
     pub cases: u32,
     pub seed: u64,
     pub timeout_ms: u64,
+    /// Stop at the first divergence (a mutant is caught once), instead of looking for more.
+    pub first_only: bool,
 }
 
 /// Runs one pair in `sandbox`, after [`build`].
@@ -91,8 +149,9 @@ pub fn run_pair(sandbox: &mut Sandbox, args: PairArgs<'_>) -> Result<PairRun, Di
         args.seed.to_string(),
         args.timeout_ms.to_string(),
         PROGRESS_FILE.to_owned(),
+        if args.first_only { "1" } else { "8" }.to_owned(),
     ];
-    let mut argv = vec!["cargo", "run", "--quiet", "--"];
+    let mut argv = vec!["cargo", "run", "--quiet", CAP_LINTS[0], CAP_LINTS[1], "--"];
     argv.extend(values.iter().map(String::as_str));
     let out = sandbox.exec(&argv, None, pair_limit(args.cases, args.timeout_ms))?;
     let (divergences, summary) = read_output(&out);
@@ -220,6 +279,31 @@ mod tests {
             },
             elapsed: Duration::ZERO,
         }
+    }
+
+    #[test]
+    fn short_errors_are_located() {
+        let text = "\
+crates/mutant/src/lib.rs:12:9: error[E0308]: mismatched types
+crates/mutant/src/lib.rs:3:1: warning: unused import
+/abs/x y/src/a.rs:7:20: error: cannot subtract `&str` from `String`
+error: could not compile `mutant` (lib) due to 2 previous errors
+";
+        assert_eq!(
+            errors_at(text),
+            [
+                ErrorAt {
+                    file: "crates/mutant/src/lib.rs".into(),
+                    line: 12,
+                    column: 9
+                },
+                ErrorAt {
+                    file: "/abs/x y/src/a.rs".into(),
+                    line: 7,
+                    column: 20
+                },
+            ]
+        );
     }
 
     #[test]

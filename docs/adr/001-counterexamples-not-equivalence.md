@@ -44,6 +44,8 @@ molde searches for **counterexamples** by differential testing. It never claims 
   An equivalence checker that answered "not equivalent" without a witness would be less useful here.
 - **Generator quality becomes the main risk** (false tightness). This is accepted, and tracked in
   [OPEN_QUESTIONS Q3](../OPEN_QUESTIONS.md). The generation engine is chosen in [ADR-002](002-proptest-engine.md).
+  `molde calibrate` (T3.5) measures the risk per function: the generator must tell the original from mutants of it,
+  or the function gets no tightness value.
 - **Proof stays possible where it is cheap.** When a function's whole input domain is smaller than the budget (for
   example `add(u8, u8)`, 65,536 inputs), exhaustive enumeration turns "no divergence" into a proof for that domain.
   This fits the decision, because it is still a search for counterexamples, only a complete one. Tracked as

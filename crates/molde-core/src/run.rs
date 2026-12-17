@@ -377,6 +377,16 @@ impl RunLayout {
     }
 
     /// What the harness observed, pair by pair.
+    /// `calibration.json`: what `molde calibrate` found.
+    pub fn calibration_json(&self) -> PathBuf {
+        self.root.join("calibration.json")
+    }
+
+    /// The calibration's mutant crate and harness.
+    pub fn calibration(&self) -> PathBuf {
+        self.root.join("calibration")
+    }
+
     pub fn diff_json(&self) -> PathBuf {
         self.root.join("diff.json")
     }

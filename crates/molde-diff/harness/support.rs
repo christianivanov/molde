@@ -29,7 +29,7 @@ use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestError, Test
 
 /// Hung calls tolerated in one run. Each leaves a thread behind, which may keep a core busy.
 const MAX_HUNG: u32 = 4;
-/// Most distinct divergences reported per pair.
+/// Most distinct divergences reported per pair, unless the command line asks for fewer.
 const MAX_DIVERGENCES: usize = 8;
 /// Most searches per pair: each one ends at a divergence.
 const MAX_ROUNDS: u32 = 32;
@@ -881,8 +881,23 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<String> {
         .or_else(|| payload.downcast_ref::<String>().cloned())
 }
 
+/// The original's literals: string, character and integer literals of its code, tests and
+/// doctests. Set once, before any strategy is made.
+static DICTIONARY: std::sync::OnceLock<(&'static [&'static str], &'static [i128])> =
+    std::sync::OnceLock::new();
+
+/// Sets the literals that [`string`] and the integer strategies draw from.
+pub fn set_dictionary(strings: &'static [&'static str], ints: &'static [i128]) {
+    let _ = DICTIONARY.set((strings, ints));
+}
+
+fn dictionary() -> (&'static [&'static str], &'static [i128]) {
+    DICTIONARY.get().copied().unwrap_or((&[], &[]))
+}
+
 /// Strings of up to `max` characters: mostly printable ASCII, sometimes any Unicode, sometimes
-/// a mix of both, and sometimes [`tokens`].
+/// a mix of both, sometimes [`tokens`], and, when the crate has string literals, often
+/// [`words`].
 pub fn string(max: usize) -> BoxedStrategy<String> {
     let ascii = proptest::char::range(' ', '~');
     let unicode = any::<char>();
@@ -890,13 +905,45 @@ pub fn string(max: usize) -> BoxedStrategy<String> {
         3 => proptest::char::range(' ', '~'),
         1 => any::<char>(),
     ];
-    let chars = prop_oneof![
-        3 => proptest::collection::vec(ascii, 0..=max).prop_map(String::from_iter),
-        1 => proptest::collection::vec(unicode, 0..=max).prop_map(String::from_iter),
-        1 => proptest::collection::vec(mixed, 0..=max).prop_map(String::from_iter),
-        2 => tokens(max),
+    let mut arms = vec![
+        (
+            3,
+            proptest::collection::vec(ascii, 0..=max)
+                .prop_map(String::from_iter)
+                .boxed(),
+        ),
+        (
+            1,
+            proptest::collection::vec(unicode, 0..=max)
+                .prop_map(String::from_iter)
+                .boxed(),
+        ),
+        (
+            1,
+            proptest::collection::vec(mixed, 0..=max)
+                .prop_map(String::from_iter)
+                .boxed(),
+        ),
+        (2, tokens(max)),
     ];
-    chars.boxed()
+    let (strings, _) = dictionary();
+    if !strings.is_empty() {
+        arms.push((3, words(strings, max)));
+    }
+    proptest::strategy::Union::new_weighted(arms).boxed()
+}
+
+/// Strings made of the crate's literals: one to three of them, with now and then a short
+/// [`tokens`] string among them. `"90s"` and `"5m"` from the tests make `"90s5m"`, which a
+/// duration parser accepts and random strings almost never are.
+pub fn words(strings: &'static [&'static str], max: usize) -> BoxedStrategy<String> {
+    let word = prop_oneof![
+        4 => proptest::sample::select(strings).prop_map(str::to_owned),
+        1 => tokens(3),
+    ];
+    proptest::collection::vec(word, 1..=3)
+        .prop_map(move |words| words.concat().chars().take(max).collect())
+        .boxed()
 }
 
 /// Strings made of tokens, as parsers read them: runs of digits (up to 24, more than a `u64`
@@ -917,19 +964,49 @@ pub fn tokens(max: usize) -> BoxedStrategy<String> {
 }
 
 macro_rules! integers {
-    ($($name:ident: $t:ty, $low:expr;)*) => {$(
-        /// Integers: uniform over the type, small ones near zero, and the extremes, which
-        /// uniform sampling almost never reaches.
+    ($($name:ident: $t:ident, $low:expr;)*) => {$(
+        /// Integers: uniform over the type, small ones near zero, the extremes, which uniform
+        /// sampling almost never reaches, and the crate's integer literals that fit, give or
+        /// take one.
         pub fn $name() -> BoxedStrategy<$t> {
+            /// One of the literals, give or take one, shrinking toward zero as numbers do
+            /// (`select` would only shrink toward the first literal).
+            #[derive(Debug)]
+            struct Near(Vec<$t>);
+
+            impl Strategy for Near {
+                type Tree = proptest::num::$t::BinarySearch;
+                type Value = $t;
+
+                fn new_tree(
+                    &self,
+                    runner: &mut proptest::test_runner::TestRunner,
+                ) -> proptest::strategy::NewTree<Self> {
+                    let rng = runner.rng();
+                    let n = self.0[(rng.next_u64() % self.0.len() as u64) as usize];
+                    let shifted = match rng.next_u64() % 3 {
+                        0 => n.wrapping_sub(1),
+                        1 => n,
+                        _ => n.wrapping_add(1),
+                    };
+                    Ok(proptest::num::$t::BinarySearch::new(shifted))
+                }
+            }
+
             let high = (<$t>::MAX as u128).min(1000) as $t;
-            prop_oneof![
-                4 => any::<$t>(),
-                4 => $low..=high,
-                1 => Just(0 as $t),
-                1 => Just(<$t>::MIN),
-                1 => Just(<$t>::MAX),
-            ]
-            .boxed()
+            let mut arms = vec![
+                (4, any::<$t>().boxed()),
+                (4, ($low..=high).boxed()),
+                (1, Just(0 as $t).boxed()),
+                (1, Just(<$t>::MIN).boxed()),
+                (1, Just(<$t>::MAX).boxed()),
+            ];
+            let (_, ints) = dictionary();
+            let fit: Vec<$t> = ints.iter().filter_map(|&n| <$t>::try_from(n).ok()).collect();
+            if !fit.is_empty() {
+                arms.push((3, Near(fit).boxed()));
+            }
+            proptest::strategy::Union::new_weighted(arms).boxed()
         }
     )*};
 }
@@ -967,6 +1044,8 @@ pub struct Run {
     pub seed: u64,
     pub timeout: Duration,
     pub progress: PathBuf,
+    /// The pair stops at this many distinct divergences.
+    pub max_divergences: usize,
     /// Cases run so far, shrinking steps left out.
     ran: Cell<u32>,
     hung: Cell<u32>,
@@ -981,6 +1060,7 @@ impl Run {
             seed,
             timeout,
             progress,
+            max_divergences: MAX_DIVERGENCES,
             ran: Cell::new(0),
             hung: Cell::new(0),
             found: RefCell::new(Vec::new()),
@@ -1093,7 +1173,7 @@ impl Run {
         let mut seen: HashSet<String> = HashSet::new();
         let mut stopped: Option<String> = None;
         let mut round = 0;
-        while left > 0 && seen.len() < MAX_DIVERGENCES && round < MAX_ROUNDS {
+        while left > 0 && seen.len() < self.max_divergences && round < MAX_ROUNDS {
             let config = Config {
                 cases: left,
                 max_shrink_iters: MAX_SHRINK_ITERS,
@@ -1204,8 +1284,13 @@ pub type Target = fn(&str, &Run) -> Option<String>;
 /// The harness's `main`.
 pub fn main(targets: &[Target]) {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: molde-harness <target> <rebuild> <cases> <seed> <timeout ms> <progress>";
-    let [target, rebuild, cases, seed, timeout, progress] = args.as_slice() else {
+    let usage = "usage: molde-harness <target> <rebuild> <cases> <seed> <timeout ms> <progress> \
+                 [<max divergences>]";
+    let (args, max) = match args.as_slice() {
+        [rest @ .., max] if rest.len() == 6 => (rest, max.parse::<usize>().ok().filter(|m| *m > 0)),
+        rest => (rest, Some(MAX_DIVERGENCES)),
+    };
+    let ([target, rebuild, cases, seed, timeout, progress], Some(max)) = (args, max) else {
         eprintln!("{usage}");
         std::process::exit(2);
     };
@@ -1225,12 +1310,13 @@ pub fn main(targets: &[Target]) {
     };
     // Panics are observations: keep them off stderr.
     std::panic::set_hook(Box::new(|_| {}));
-    let run = Run::new(
+    let mut run = Run::new(
         cases,
         seed,
         Duration::from_millis(timeout),
         PathBuf::from(progress),
     );
+    run.max_divergences = max;
     let _ = std::fs::write(&run.progress, "");
     match entry(rebuild, &run) {
         Some(line) => println!("{line}"),

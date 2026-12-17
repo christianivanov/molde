@@ -15,6 +15,7 @@
 //! divergence is shrunk to a minimal input by proptest. The crate's own types are generated as
 //! mirrors and built structurally on each side, or through serde (`types`).
 
+mod calibration;
 mod codegen;
 mod result;
 mod run;
@@ -25,17 +26,21 @@ use std::path::{Path, PathBuf};
 use molde_extract::{ExtractReport, RenameMap};
 use molde_sandbox::SandboxError;
 
+pub use calibration::{
+    CALIBRATION_SCHEMA_VERSION, CalibrationReport, CheckRun, MutantRun, TargetCalibration, Verdict,
+    verdict,
+};
 pub use codegen::{
-    HARNESS_NAME, HarnessSpec, HarnessTarget, Normalize, ORIG, PROPTEST_VERSION, SUPPORT, Sizes,
-    generate, main_rs, owned, strategy, unsupported,
+    HARNESS_NAME, HarnessSpec, HarnessTarget, MUTANT, Normalize, ORIG, PROPTEST_VERSION, SUPPORT,
+    Sizes, copy_crate, generate, main_rs, mutant_id, owned, strategy, unsupported,
 };
 pub use result::{
     DIFF_SCHEMA_VERSION, DiffReport, Divergence, DivergenceRecord, End, Observation, PairResult,
     PairRun, Side, TargetDiff,
 };
 pub use run::{
-    BUILD_TIMEOUT, PROGRESS_FILE, PairArgs, build, fetch_dependencies, pair_limit, pair_seed,
-    run_pair,
+    BUILD_TIMEOUT, ErrorAt, PROGRESS_FILE, PairArgs, build, build_locating, fetch_dependencies,
+    pair_limit, pair_seed, run_pair,
 };
 pub use types::MAX_DEPTH;
 
@@ -98,6 +103,7 @@ pub fn plan(report: &ExtractReport) -> Vec<Planned> {
                 rebuild_path: rebuild_path(public, report.renames.as_ref()),
                 signature: signature.clone(),
                 normalize: Normalize::default(),
+                mutants: Vec::new(),
             })
         })
         .collect()

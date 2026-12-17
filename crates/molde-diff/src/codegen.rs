@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use molde_extract::{FnSignature, RenameMap, Ty, UserType};
+use molde_extract::{Dictionary, FnSignature, RenameMap, Ty, UserType};
 
 use crate::types::{MAX_DEPTH, Types, unsupported_types};
 use crate::{DiffError, io};
@@ -30,6 +30,8 @@ pub const SERDE_SUPPORT: &str = include_str!("../harness/serde_support.rs");
 pub const PROPTEST_VERSION: &str = "1.12.0";
 /// The dependency name of the original crate in the harness.
 pub const ORIG: &str = "orig";
+/// The dependency name of the mutant crate (the calibration's), which has the original's names.
+pub const MUTANT: &str = "mutant";
 /// The harness package and binary name.
 pub const HARNESS_NAME: &str = "molde-harness";
 
@@ -45,6 +47,13 @@ pub struct HarnessTarget {
     pub signature: FnSignature,
     /// How its results are compared (`[diff.normalize]`).
     pub normalize: Normalize,
+    /// Its mutants in the mutant crate, for the calibration: each is an entry `mNNN`.
+    pub mutants: Vec<u32>,
+}
+
+/// The harness's name for mutant `id`: `m007`.
+pub fn mutant_id(id: u32) -> String {
+    format!("m{id:03}")
 }
 
 /// How to compare a function's results (SPEC.md §5.4.3): `[diff.normalize."<path>"]`. The
@@ -111,6 +120,10 @@ pub struct HarnessSpec<'a> {
     /// How the rebuilds name things, when the run is obfuscated.
     pub renames: Option<&'a RenameMap>,
     pub sizes: Sizes,
+    /// The mutant crate, whose mutants the targets list (calibration only).
+    pub mutant: Option<&'a Path>,
+    /// The original's literals, which some generated strings and integers are made of.
+    pub dictionary: &'a Dictionary,
 }
 
 /// Why a target's types are beyond the harness for now. `None` when it can be exercised.
@@ -148,6 +161,7 @@ pub fn generate(spec: &HarnessSpec<'_>, out: &Path) -> Result<(), DiffError> {
     let mut deps = Vec::new();
     for (id, dir) in std::iter::once((ORIG, spec.original))
         .chain(spec.rebuilds.iter().map(|(id, dir)| (id.as_str(), *dir)))
+        .chain(spec.mutant.map(|dir| (MUTANT, dir)))
     {
         copy_crate(dir, &crates.join(id))?;
         deps.push((id.to_owned(), adopt(&crates.join(id), id)?));
@@ -158,10 +172,20 @@ pub fn generate(spec: &HarnessSpec<'_>, out: &Path) -> Result<(), DiffError> {
     if serde.is_some() {
         write(&out.join("src/serde_support.rs"), SERDE_SUPPORT)?;
     }
-    let ids: Vec<&str> = spec.rebuilds.iter().map(|(id, _)| id.as_str()).collect();
+    let mut ids: Vec<&str> = spec.rebuilds.iter().map(|(id, _)| id.as_str()).collect();
+    if spec.mutant.is_some() {
+        ids.push(MUTANT);
+    }
     write(
         &out.join("src/main.rs"),
-        &main_rs(&spec.targets, &ids, spec.sizes, spec.types, spec.renames),
+        &main_rs(
+            &spec.targets,
+            &ids,
+            spec.sizes,
+            spec.types,
+            spec.renames,
+            spec.dictionary,
+        ),
     )
 }
 
@@ -208,13 +232,14 @@ fn toml_string(text: &str) -> String {
 }
 
 /// The generated `main.rs`. `types` are the crate's types, `renames` how the rebuilds name
-/// things.
+/// things, `dictionary` the original's literals.
 pub fn main_rs(
     targets: &[HarnessTarget],
     rebuilds: &[&str],
     sizes: Sizes,
     types: &[UserType],
     renames: Option<&RenameMap>,
+    dictionary: &Dictionary,
 ) -> String {
     let types = used_types(targets, types, renames);
     let mut out = String::from(
@@ -229,10 +254,24 @@ pub fn main_rs(
         "\nuse proptest::prelude::*;\n\
          use support::{Obs, Run};\n\n",
     );
+    let strings: Vec<String> = dictionary
+        .strings
+        .iter()
+        .map(|s| format!("{s:?}"))
+        .collect();
+    let ints: Vec<String> = dictionary.ints.iter().map(i128::to_string).collect();
+    let _ = writeln!(
+        out,
+        "/// The original's literals.\n\
+         static STRINGS: &[&str] = &[{}];\n\
+         static INTS: &[i128] = &[{}];\n",
+        strings.join(", "),
+        ints.join(", ")
+    );
     let entries: Vec<String> = (0..targets.len()).map(|i| format!("t{i}")).collect();
     let _ = writeln!(
         out,
-        "fn main() {{\n    support::main(&[{}]);\n}}\n",
+        "fn main() {{\n    support::set_dictionary(STRINGS, INTS);\n    support::main(&[{}]);\n}}\n",
         entries.join(", ")
     );
     for (i, target) in targets.iter().enumerate() {
@@ -287,7 +326,7 @@ fn entry(
         })
         .collect();
     let args = args.join(", ");
-    let call = |dep: &str, path: &str| {
+    let call = |dep: &str, path: &str, mutant: Option<u32>| {
         // Each side builds its own values of the crate's types from the mirrors.
         let mut build = String::new();
         for (k, p) in inputs.iter().enumerate() {
@@ -297,8 +336,11 @@ fn entry(
                 let _ = write!(build, "\n                let {arg} = {converted};");
             }
         }
+        let switch = mutant.map_or_else(String::new, |id| {
+            format!("\n            {MUTANT}::__molde_mutants::set({id});")
+        });
         format!(
-            "|x: &In| {{\n            let x = x.clone();\n            run.call(move || {{\n                \
+            "|x: &In| {{{switch}\n            let x = x.clone();\n            run.call(move || {{\n                \
              let {names} = x;{build}\n                support::Observe::observe(&{}({args}))\n            }})\n        }}",
             rust_path(dep, path)
         )
@@ -308,13 +350,27 @@ fn entry(
          type In = {input_ty};\n    let depth: u32 = {MAX_DEPTH};\n    let strategy = {strategy};\n    let call_orig = {};\n    \
          let call_rebuild: Box<dyn Fn(&In) -> Obs + '_> = match rebuild {{\n",
         target.path,
-        call(ORIG, &target.orig_path),
+        call(ORIG, &target.orig_path, None),
     );
     for id in rebuilds {
+        // The mutant crate has the original's names; with no mutant on, it is the original.
+        let path = if *id == MUTANT {
+            &target.orig_path
+        } else {
+            &target.rebuild_path
+        };
         let _ = writeln!(
             text,
             "        \"{id}\" => Box::new({}),",
-            call(id, &target.rebuild_path)
+            call(id, path, None)
+        );
+    }
+    for &mutant in &target.mutants {
+        let _ = writeln!(
+            text,
+            "        \"{}\" => Box::new({}),",
+            mutant_id(mutant),
+            call(MUTANT, &target.orig_path, Some(mutant))
         );
     }
     let _ = write!(
@@ -390,7 +446,7 @@ fn adopt(dir: &Path, id: &str) -> Result<String, DiffError> {
 }
 
 /// Copies a crate's files, without its build output.
-fn copy_crate(from: &Path, to: &Path) -> Result<(), DiffError> {
+pub fn copy_crate(from: &Path, to: &Path) -> Result<(), DiffError> {
     fs::create_dir_all(to).map_err(|e| io(to, e))?;
     for entry in fs::read_dir(from).map_err(|e| io(from, e))? {
         let entry = entry.map_err(|e| io(from, e))?;
@@ -478,8 +534,29 @@ mod tests {
                 unordered: true,
                 ..Normalize::default()
             },
+            mutants: vec![3, 12],
         };
-        let main = main_rs(&[target], &["r00", "r01"], SIZES, &[], None);
+        let main = main_rs(
+            &[target],
+            &["r00", "r01", MUTANT],
+            SIZES,
+            &[],
+            None,
+            &Dictionary {
+                strings: vec!["a\"b".into()],
+                ints: vec![-3, 7],
+            },
+        );
+        assert!(
+            main.contains(
+                "\"m012\" => Box::new(|x: &In| {\n            mutant::__molde_mutants::set(12);"
+            ),
+            "{main}"
+        );
+        assert!(
+            main.contains("support::Observe::observe(&mutant::slugify(&a0, a1))"),
+            "{main}"
+        );
         assert!(
             main.contains(
                 "run.pair(strategy, call_orig, call_rebuild, support::Norm { float_ulps: None, \
@@ -489,6 +566,11 @@ mod tests {
             "{main}"
         );
         assert!(main.contains("support::main(&[t0]);"), "{main}");
+        assert!(
+            main.contains("static STRINGS: &[&str] = &[\"a\\\"b\"];"),
+            "{main}"
+        );
+        assert!(main.contains("static INTS: &[i128] = &[-3, 7];"), "{main}");
         assert!(main.contains("type In = (String, usize);"), "{main}");
         assert!(
             main.contains("let strategy = (support::string(16), support::int_usize());"),
@@ -598,6 +680,7 @@ mod tests {
                 output: ty(r#"{"kind":"vec","of":{"kind":"user","path":"crate::geo::Point"}}"#),
             },
             normalize: Normalize::default(),
+            mutants: Vec::new(),
         };
         let renames = RenameMap {
             crate_name: "geo".into(),
@@ -614,7 +697,14 @@ mod tests {
             .collect(),
             files: Default::default(),
         };
-        let main = main_rs(&[target], &["r00"], SIZES, &types, Some(&renames));
+        let main = main_rs(
+            &[target],
+            &["r00"],
+            SIZES,
+            &types,
+            Some(&renames),
+            &Dictionary::default(),
+        );
         // Mirrors in the order of extract.json, their strategies bounded in depth.
         assert!(main.contains("type In = (U1,);"), "{main}");
         assert!(main.contains("struct U0(i32, i32);"), "{main}");

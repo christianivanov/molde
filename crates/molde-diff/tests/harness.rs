@@ -136,6 +136,7 @@ fn the_harness_tells_rebuilds_apart() {
     );
 
     let harness = tmp.path().join("harness");
+    let dictionary = molde_extract::dictionary(&original).unwrap();
     let spec = molde_diff::HarnessSpec {
         original: &original,
         rebuilds: vec![("r00".into(), &same), ("r01".into(), &divergent)],
@@ -146,6 +147,8 @@ fn the_harness_tells_rebuilds_apart() {
             max_collection_len: 8,
             max_string_len: 16,
         },
+        mutant: None,
+        dictionary: &dictionary,
     };
     generate(&spec, &harness).unwrap();
     fetch_dependencies(&harness).unwrap();
@@ -163,6 +166,7 @@ fn the_harness_tells_rebuilds_apart() {
                 cases: 300,
                 seed: pair_seed(42, path, rebuild),
                 timeout_ms: 200,
+                first_only: false,
             },
         )
         .unwrap()
@@ -377,6 +381,7 @@ fn the_serde_fallback_builds_what_the_harness_cannot() {
     );
 
     let harness = tmp.path().join("harness");
+    let dictionary = molde_extract::dictionary(&original).unwrap();
     let spec = molde_diff::HarnessSpec {
         original: &original,
         rebuilds: vec![("r00".into(), &same), ("r01".into(), &divergent)],
@@ -387,6 +392,8 @@ fn the_serde_fallback_builds_what_the_harness_cannot() {
             max_collection_len: 8,
             max_string_len: 16,
         },
+        mutant: None,
+        dictionary: &dictionary,
     };
     generate(&spec, &harness).unwrap();
     let manifest = fs::read_to_string(harness.join("Cargo.toml")).unwrap();
@@ -406,6 +413,7 @@ fn the_serde_fallback_builds_what_the_harness_cannot() {
                 cases: 300,
                 seed: pair_seed(7, path, rebuild),
                 timeout_ms: 1000,
+                first_only: false,
             },
         )
         .unwrap()

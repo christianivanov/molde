@@ -29,7 +29,7 @@ use std::fmt::Write as _;
 
 use molde_extract::{Fields, RenameMap, Shape, Ty, UserType, Variant};
 
-use crate::codegen::{ORIG, Sizes, rust_path, tuple};
+use crate::codegen::{MUTANT, ORIG, Sizes, rust_path, tuple};
 
 /// How deep the generated values of the crate's types may nest through collections.
 pub const MAX_DEPTH: u32 = 3;
@@ -346,7 +346,7 @@ impl<'a> Types<'a> {
 
     /// The path of a type as side `dep` names it.
     fn side_path(&self, def: &UserType, dep: &str) -> String {
-        if dep == ORIG {
+        if dep == ORIG || dep == MUTANT {
             rust_path(dep, &def.path)
         } else {
             rust_path(dep, &self.renamed_path(&def.path))
@@ -361,7 +361,7 @@ impl<'a> Types<'a> {
     /// A field or variant name as side `dep` spells it.
     fn side_ident(&self, name: &str, dep: &str) -> String {
         match self.renames {
-            Some(map) if dep != ORIG => map.ident(name).to_owned(),
+            Some(map) if dep != ORIG && dep != MUTANT => map.ident(name).to_owned(),
             _ => name.to_owned(),
         }
     }

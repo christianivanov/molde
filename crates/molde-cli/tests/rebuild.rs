@@ -448,3 +448,87 @@ fn diff_needs_successful_rebuilds() {
     let err = fails(dir.path(), &["diff"]);
     assert!(err.contains("run `molde rebuild` first"), "{err}");
 }
+
+#[test]
+fn calibrate_checks_the_harness_against_the_original_and_its_mutants() {
+    let dir = target("slug", "");
+    ok(dir.path(), &["extract"]);
+    // No rebuild needed: the calibration is about the original alone.
+    let out = ok(dir.path(), &["calibrate"]);
+    assert!(
+        out.contains("crate::slugify: calibrated: caught 5 of 6 mutants"),
+        "{out}"
+    );
+    // `pending_hyphen` starting `true` changes nothing: an equivalent mutant.
+    assert!(
+        out.contains("survived: line 23, `false` to `true`"),
+        "{out}"
+    );
+    let run = run_dir(dir.path());
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("calibration.json")).unwrap()).unwrap();
+    let slugify = &report["targets"][0];
+    assert_eq!(slugify["verdict"]["verdict"], "calibrated");
+    assert_eq!(slugify["identity"]["divergences"], 0);
+    assert_eq!(slugify["identity"]["cases"], 2000);
+    assert_eq!(slugify["mutants"].as_array().unwrap().len(), 6);
+
+    // Asking for every mutant: the equivalent one fails the calibration, with exit code 3.
+    let mut config = fs::read_to_string(dir.path().join("molde.toml")).unwrap();
+    config.push_str("\n[calibrate]\nmin_kill_rate = 1.0\n");
+    fs::write(dir.path().join("molde.toml"), config).unwrap();
+    let out = molde(dir.path(), &["calibrate"]);
+    assert_eq!(out.status.code(), Some(3));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("weak generator: caught 5 of 6 mutants (83%, below 100%)"),
+        "{stdout}"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("calibration failed"), "{stderr}");
+}
+
+#[test]
+fn mutants_that_do_not_compile_are_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"greet\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    // `String - &str` and a `RangeInclusive` where a `Range` is declared do not compile.
+    fs::write(
+        dir.path().join("src/lib.rs"),
+        "//! Greetings.\n\n\
+         /// Greets `name`, with a count.\n\
+         pub fn greet(name: &str, n: u32) -> String {\n\
+         \x20   let s = String::from(\"hi \") + name;\n\
+         \x20   let r: std::ops::Range<u32> = 0..n;\n\
+         \x20   format!(\"{s} {}\", r.len())\n\
+         }\n\n\
+         #[test]\n\
+         fn greets() {\n\
+         \x20   assert_eq!(greet(\"bo\", 2), \"hi bo 2\");\n\
+         }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("molde.toml"),
+        "[rebuild]\nagents = [\"mock\"]\nhidden_ratio = 0.0\nobfuscate = \"off\"\n\n\
+         [sandbox]\nbackend = \"none\"\n",
+    )
+    .unwrap();
+    ok(dir.path(), &["extract"]);
+    let out = ok(dir.path(), &["calibrate"]);
+    assert!(
+        out.contains("crate::greet: calibrated: caught 1 of 1 mutants (2 more did not compile)"),
+        "{out}"
+    );
+    let report: Value = serde_json::from_str(
+        &fs::read_to_string(run_dir(dir.path()).join("calibration.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(report["targets"][0]["dropped"], 2);
+    assert_eq!(report["targets"][0]["mutants"][0]["change"], "0 to 1");
+}
