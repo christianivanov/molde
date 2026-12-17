@@ -230,6 +230,71 @@ pub fn to_json<T: Json + ?Sized>(value: &T) -> String {
     out
 }
 
+thread_local! {
+    static SERDE_MODE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether [`Json`] is writing the form serde's derives read ([`serde_text`]).
+pub fn serde_mode() -> bool {
+    SERDE_MODE.with(Cell::get)
+}
+
+/// A value as serde's derives read it from JSON, to build the crate's types that the harness
+/// cannot build field by field: as [`Json`] writes it, except that maps are objects with their
+/// keys as strings, and fields and variants have the names serde gives them.
+pub fn serde_text<T: Json + ?Sized>(value: &T) -> String {
+    let before = SERDE_MODE.with(|mode| mode.replace(true));
+    let text = to_json(value);
+    SERDE_MODE.with(|mode| mode.set(before));
+    text
+}
+
+/// A map's entries: `[[k, v], ...]`, or `{"k": v, ...}` in [`serde_mode`]. Sorted by their text
+/// when `sort` (hash maps).
+fn json_map<'a, K: Json + 'a, V: Json + 'a>(
+    entries: impl Iterator<Item = (&'a K, &'a V)>,
+    sort: bool,
+    out: &mut String,
+) {
+    let serde = serde_mode();
+    let mut items: Vec<String> = entries
+        .map(|(k, v)| {
+            if serde {
+                // serde_json reads numbers and booleans as keys from strings.
+                let key = to_json(k);
+                let key = if key.starts_with('"') {
+                    key
+                } else {
+                    json_string(&key)
+                };
+                format!("{key}:{}", to_json(v))
+            } else {
+                format!("[{},{}]", to_json(k), to_json(v))
+            }
+        })
+        .collect();
+    if sort {
+        items.sort();
+    }
+    if serde {
+        out.push('{');
+        out.push_str(&items.join(","));
+        out.push('}');
+    } else {
+        json_array(items, out);
+    }
+}
+
+/// A map that holds the crate's types, which mirrors keep as a vector of pairs: written as a
+/// map.
+pub struct AsMap<'a, K, V>(pub &'a [(K, V)]);
+
+impl<K: Json, V: Json> Json for AsMap<'_, K, V> {
+    fn json(&self, out: &mut String) {
+        json_map(self.0.iter().map(|(k, v)| (k, v)), false, out);
+    }
+}
+
 macro_rules! json_number {
     ($($t:ty),*) => {$(
         impl Json for $t {
@@ -343,22 +408,13 @@ impl<T: Json, E: Json> Json for Result<T, E> {
 
 impl<K: Json, V: Json, S> Json for HashMap<K, V, S> {
     fn json(&self, out: &mut String) {
-        let mut pairs: Vec<String> = self
-            .iter()
-            .map(|(k, v)| format!("[{},{}]", to_json(k), to_json(v)))
-            .collect();
-        pairs.sort();
-        json_array(pairs, out);
+        json_map(self.iter(), true, out);
     }
 }
 
 impl<K: Json, V: Json> Json for BTreeMap<K, V> {
     fn json(&self, out: &mut String) {
-        json_array(
-            self.iter()
-                .map(|(k, v)| format!("[{},{}]", to_json(k), to_json(v))),
-            out,
-        );
+        json_map(self.iter(), false, out);
     }
 }
 
@@ -768,7 +824,15 @@ impl Run {
             let minimal = match result {
                 Ok(()) => break,
                 Err(TestError::Abort(reason)) => {
-                    stopped = Some(reason.to_string());
+                    let reason = reason.to_string();
+                    // The only filters keep what the original's `Deserialize` accepts.
+                    stopped = Some(if reason.contains("local rejects") {
+                        "the original's `Deserialize` refused almost every generated value of a \
+                         type built through serde (serde attributes the mirror does not follow?)"
+                            .to_owned()
+                    } else {
+                        reason
+                    });
                     break;
                 }
                 Err(TestError::Fail(_, minimal)) => minimal,

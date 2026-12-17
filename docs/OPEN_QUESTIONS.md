@@ -95,15 +95,6 @@ turns "no divergence" into a proof for that function, and its tightness needs no
 enumerate instead of sampling when it fits in `cases_per_fn`. Report such functions as "exhaustively checked".
 *Decide by:* T3.1.
 
-### Q15. Serde derives behind a feature flag — §5.1.2
-
-Many crates derive `Serialize`/`Deserialize` only under `#[cfg_attr(feature = "serde", derive(...))]`. T1.1 does not count
-those derives, so such types are eligible only when they are fully public.
-
-*Proposal:* in T3.3, when the serde fallback exists, detect the gating feature and enable it in the harness's
-dependency on the original and on each rebuild. Then count `cfg_attr` derives as eligible.
-*Decide by:* T3.3 part 2 (the serde fallback). Part 1 supports fully public types only, so nothing depends on it yet.
-
 ### Q16. Methods with `self` keep their bodies, and so do the helpers they share with targets — §5.1.3
 
 v0.1 targets only functions without `self`, so methods keep their bodies, and a private helper used by both a target
@@ -115,7 +106,30 @@ crates.
 flag such targets in the report. Look at how common it is in the benchmark crates before deciding more.
 *Decide by:* T4.3.
 
+### Q17. Obfuscation changes what derives print and read — §5.1.6
+
+The obfuscator renames the fields and variants of the crate's types, and `derive(Debug)`, `derive(Serialize)` and
+`derive(Deserialize)` turn those names into text. So in an obfuscated blank crate, `{:?}` output and serialized
+forms differ from the original's. A test that compares such text with a literal (kept as written) then fails for the
+rebuild whatever its code, and a rebuild reads and writes another JSON than the original. The harness avoids the
+second for itself (the serde fallback is off in obfuscated runs, OPEN_QUESTIONS "Choices made in T3.3 part 2"), but
+the first affects visible and hidden tests.
+
+*Proposal:* for a type that derives one of these traits, either keep its field and variant names (less obfuscation),
+or add `#[serde(rename = "...")]` with the original name (which shows the original names in the source). Measure how
+many tests compare `Debug` or serialized text on the benchmark crates first.
+*Decide by:* T6.1 (obfuscation on by default).
+
 ## Resolved
+
+### Q15. Serde derives behind a feature flag — §5.1.2
+
+Many crates derive `Serialize`/`Deserialize` only under `#[cfg_attr(feature = "serde", derive(...))]`.
+*Decision (T3.3 part 2):* derives behind `cfg_attr(feature = "...")` count, so such types are eligible, and
+`extract.json` records the feature (`serde_feature`). When the harness builds a type through serde, it turns the
+features on in its dependency on the original and on each rebuild (a rebuild keeps the manifest, so it has them).
+Only a plain `feature = "..."` predicate counts; `any(...)`, `all(...)` and other predicates do not, and neither do
+`Serialize` and `Deserialize` behind two different features.
 
 ### Q6. Cargo may reject several path dependencies with the same package name — §5.4
 
@@ -200,7 +214,8 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
 - **User types.** Generic user types are not eligible, even with only lifetime parameters. "Fully public" means: the
   type has a public path, every field is `pub` (enum variant fields always are), every field type is eligible, and
   neither the type nor a variant is `#[non_exhaustive]`. A type that derives both `Serialize` and `Deserialize` only
-  needs a public path. Only a plain `#[derive]` counts, not one behind `cfg_attr` (see Q15).
+  needs a public path. Only a plain `#[derive]` counted until T3.3, which also counts one behind
+  `cfg_attr(feature = "...")` (Q15).
 
 ### Choices made in T1.2 where the spec was silent — §5.1.3–4, §7
 
@@ -538,13 +553,38 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   take a depth (at most 3, `MAX_DEPTH`): at depth 0 a collection of crate types is empty. Maps and sets of crate
   types are generated as vectors of pairs or items (mirrors are neither hashable nor ordered) and collected on each
   side, so they need the side's `Hash`/`Ord`, which a signature that uses them already requires.
-- **Skipped for now:** types that are not fully public or are `#[non_exhaustive]` (the serde fallback, part 2), enums
-  without variants (no values), and types with a reference in a field.
+- **Skipped:** enums without variants (no values) and types with a reference in a field. Types that are not fully
+  public or are `#[non_exhaustive]` go through serde from part 2.
 - **Strings for parsers.** Random characters almost never put 20 digits in a row, so `dur`'s overflow gap went
   unseen. String strategies now also draw from a *token* generator: runs of up to 24 digits, letters, punctuation
   and spaces. This found a difference in the `dur` fixture itself: the rebuild `01-checked` read a number that
   overflows `u64` only at its unit, so `"20000000000000000000"` (no unit) gave `MissingUnit` where the original
   gives `Overflow`. The rebuild is fixed to match the original, as `fixtures/README.md` says it does.
+
+### Choices made in T3.3 part 2 where the spec was silent — §5.4
+
+- **When serde is used.** A type is built field by field when it is fully public (part 1), and through serde (the
+  fallback) when it is not but derives both traits. Neither: the target is skipped, saying why.
+- **Generation still goes through mirrors.** The spec converts `orig::T` to `rK::T` by a JSON round trip, but the
+  original's value cannot be generated either. So the mirror is written as JSON in the form serde's derives read
+  (externally tagged enums, a newtype as its field, maps as objects with their keys as strings), and each side, the
+  original included, deserializes it. Strategies keep only the values the original's `Deserialize` accepts
+  (`prop_filter`), so a type that checks its values (`try_from`, a custom impl) gets valid ones. If the original
+  refuses almost everything (proptest's 65,536 local rejects), the pair ends `aborted` and says so.
+- **Serde's names.** `extract.json` records, for each field and variant, the name serde reads when it differs:
+  `rename` (its `deserialize` name, for `rename(serialize, deserialize)`), the container's `rename_all`, and an
+  enum's `rename_all_fields`, with serde's eight rules. Other serde attributes are not followed: `skip` and `default`
+  work as they are, `tag`, `untagged`, `flatten`, `transparent` or `with` usually make every value refused, and the
+  pair says so (above).
+- **A rebuild that refuses a value** the original accepted panics while building it: a divergence (`Value` against
+  `Panic`), with the input that shows it.
+- **Observation.** A value of a type built through serde is observed as its `Serialize` output, as JSON with object
+  keys sorted. serde_json writes `NaN` and the infinities as `null`, so for these types they cannot be told apart.
+  A `Serialize` that fails is observed as the error's text.
+- **Dependencies.** Only a harness with such types depends on `serde` and `serde_json` (`"1"`, resolved like the
+  crate's own), and gets `serde_support.rs`.
+- **Obfuscated runs** skip targets that need the fallback: an obfuscated rebuild's derives read and write other
+  names, so the mirror's JSON would not fit it (Q17).
 
 ### License — §16
 

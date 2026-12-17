@@ -10,7 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use syn::{FnArg, Pat, PathArguments, ReturnType, Type, TypePath, Visibility};
 
-use crate::attrs::{derives_serde, is_non_exhaustive};
+use crate::attrs::{
+    SerdeDerive, apply_rename_rule, is_non_exhaustive, serde_derive, serde_rename,
+    serde_rename_all, serde_rename_all_fields,
+};
 use crate::eligibility::{MAX_ALIAS_DEPTH, expand_alias, tokens_to_string, type_arguments};
 use crate::index::{Index, TypeDefKind};
 use crate::select::Target;
@@ -99,8 +102,11 @@ pub struct UserType {
     /// Whether code outside the crate can build every value of it and read all of it: every
     /// field public, and no `#[non_exhaustive]`.
     pub public: bool,
-    /// Whether it derives `Serialize` and `Deserialize` (not behind `cfg_attr`).
+    /// Whether it derives `Serialize` and `Deserialize`, always or with a feature.
     pub serde: bool,
+    /// The Cargo feature that serde's derives need (`cfg_attr(feature = "serde", ...)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serde_feature: Option<String>,
     /// Its fields, when they can be modeled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<Shape>,
@@ -120,6 +126,9 @@ pub enum Shape {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Variant {
     pub name: String,
+    /// The name serde reads, when it is not `name` (`rename`, `rename_all`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serde_name: Option<String>,
     pub fields: Fields,
 }
 
@@ -135,6 +144,9 @@ pub enum Fields {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Field {
     pub name: String,
+    /// The name serde reads, when it is not `name` (`rename`, `rename_all`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serde_name: Option<String>,
     pub ty: Ty,
 }
 
@@ -274,10 +286,11 @@ pub fn user_types(source: &CrateSource, targets: &[Target]) -> Vec<UserType> {
             index: &index,
             self_ty: Some(&self_ty),
         };
+        let variants_rule = serde_rename_all(def.attrs());
         let (shape, public) = match def.kind {
             TypeDefKind::Struct(s) => (
                 model
-                    .fields(&s.fields)
+                    .fields(&s.fields, serde_rename_all(def.attrs()).as_deref())
                     .map(|fields| Shape::Struct { fields }),
                 s.fields
                     .iter()
@@ -287,9 +300,13 @@ pub fn user_types(source: &CrateSource, targets: &[Target]) -> Vec<UserType> {
                 e.variants
                     .iter()
                     .map(|v| {
+                        let name = v.ident.to_string();
+                        let fields_rule = serde_rename_all(&v.attrs)
+                            .or_else(|| serde_rename_all_fields(def.attrs()));
                         Ok(Variant {
-                            name: v.ident.to_string(),
-                            fields: model.fields(&v.fields)?,
+                            serde_name: serde_name(&name, &v.attrs, variants_rule.as_deref(), true),
+                            name,
+                            fields: model.fields(&v.fields, fields_rule.as_deref())?,
                         })
                     })
                     .collect::<Result<_, String>>()
@@ -306,13 +323,18 @@ pub fn user_types(source: &CrateSource, targets: &[Target]) -> Vec<UserType> {
             Ok(shape) => (Some(shape), None),
             Err(error) => (None, Some(error)),
         };
+        let serde = serde_derive(def.attrs());
         done.insert(
             path.clone(),
             UserType {
                 path,
                 name: def.name.clone(),
                 public: public && !is_non_exhaustive(def.attrs()),
-                serde: derives_serde(def.attrs()),
+                serde: serde != SerdeDerive::No,
+                serde_feature: match serde {
+                    SerdeDerive::Feature(feature) => Some(feature),
+                    _ => None,
+                },
                 shape,
                 shape_error,
             },
@@ -321,13 +343,28 @@ pub fn user_types(source: &CrateSource, targets: &[Target]) -> Vec<UserType> {
     done.into_values().collect()
 }
 
+/// The name serde reads for the field or variant `name`, when it differs from `name` without
+/// `r#`: its own `rename`, or the `rename_all` rule of its container.
+fn serde_name(
+    name: &str,
+    attrs: &[syn::Attribute],
+    rule: Option<&str>,
+    is_variant: bool,
+) -> Option<String> {
+    let plain = name.strip_prefix("r#").unwrap_or(name);
+    serde_rename(attrs)
+        .or_else(|| apply_rename_rule(rule?, name, is_variant))
+        .filter(|n| n != plain)
+}
+
 struct Model<'m, 'a> {
     index: &'m Index<'a>,
     self_ty: Option<&'m Type>,
 }
 
 impl Model<'_, '_> {
-    fn fields(&self, fields: &syn::Fields) -> Result<Fields, String> {
+    /// The fields, with the names serde reads under the `rename_all` rule `rule`.
+    fn fields(&self, fields: &syn::Fields, rule: Option<&str>) -> Result<Fields, String> {
         Ok(match fields {
             syn::Fields::Unit => Fields::Unit,
             syn::Fields::Unnamed(unnamed) => Fields::Tuple {
@@ -342,12 +379,14 @@ impl Model<'_, '_> {
                     .named
                     .iter()
                     .map(|f| {
+                        let name = f
+                            .ident
+                            .as_ref()
+                            .map(ToString::to_string)
+                            .unwrap_or_default();
                         Ok(Field {
-                            name: f
-                                .ident
-                                .as_ref()
-                                .map(ToString::to_string)
-                                .unwrap_or_default(),
+                            serde_name: serde_name(&name, &f.attrs, rule, false),
+                            name,
                             ty: self.ty(&f.ty, 0)?,
                         })
                     })
@@ -545,6 +584,45 @@ mod tests {
             serde_json::to_string(output).unwrap(),
             r#"{"kind":"option","of":{"kind":"result","ok":{"kind":"prim","name":"u64"},"err":{"kind":"string"}}}"#
         );
+    }
+
+    #[test]
+    fn user_types_record_how_serde_names_them() {
+        let lib = r#"
+            #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+            #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+            pub struct Config { max_len: u8, #[serde(rename = "mode")] kind: Kind, r#type: u8 }
+            #[derive(Serialize, Deserialize)]
+            #[serde(rename_all = "snake_case", rename_all_fields = "UPPERCASE")]
+            pub enum Kind { FastPath, SlowPath { step_size: u8 }, #[serde(rename = "x")] Other }
+            pub fn f(c: Config) {}
+        "#;
+        let source = CrateSource::from_files([("src/lib.rs", lib)]).unwrap();
+        let targets = crate::select::select(&source, &crate::glob::FnFilter::all());
+        let types = user_types(&source, &targets);
+        let paths: Vec<&str> = types.iter().map(|t| t.path.as_str()).collect();
+        assert_eq!(paths, ["crate::Config", "crate::Kind"]);
+        let (config, kind) = (&types[0], &types[1]);
+        assert!(config.serde && !config.public);
+        assert_eq!(config.serde_feature.as_deref(), Some("serde"));
+        assert_eq!(kind.serde_feature, None);
+        let Some(Shape::Struct {
+            fields: Fields::Named { fields },
+        }) = &config.shape
+        else {
+            panic!("{config:?}")
+        };
+        let names: Vec<Option<&str>> = fields.iter().map(|f| f.serde_name.as_deref()).collect();
+        assert_eq!(names, [Some("maxLen"), Some("mode"), None]);
+        let Some(Shape::Enum { variants }) = &kind.shape else {
+            panic!("{kind:?}")
+        };
+        let names: Vec<Option<&str>> = variants.iter().map(|v| v.serde_name.as_deref()).collect();
+        assert_eq!(names, [Some("fast_path"), Some("slow_path"), Some("x")]);
+        let Fields::Named { fields } = &variants[1].fields else {
+            panic!("{kind:?}")
+        };
+        assert_eq!(fields[0].serde_name.as_deref(), Some("STEP_SIZE"));
     }
 
     #[test]

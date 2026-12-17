@@ -276,3 +276,183 @@ fn the_harness_tells_rebuilds_apart() {
     let pair = run(&mut sandbox, 0, "r99");
     assert!(matches!(pair.end, End::Aborted { .. }), "{pair:?}");
 }
+
+/// Types that code outside the crate cannot build field by field, with serde's derives behind a
+/// feature (OPEN_QUESTIONS Q15) and names that serde changes.
+const SERDE_ORIGINAL: &str = r#"
+use std::collections::BTreeMap;
+
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct Account { owner: String, balance_cents: i64, tags: BTreeMap<String, u8>, kind: Kind }
+
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum Kind { Savings, Checking { overdraft_limit: u32 } }
+
+/// Only up to 100: serde builds it through `TryFrom`, which refuses the rest.
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "u8", into = "u8"))]
+pub struct Percent(u8);
+
+impl TryFrom<u8> for Percent {
+    type Error = String;
+    fn try_from(value: u8) -> Result<Self, String> {
+        if value <= LIMIT { Ok(Percent(value)) } else { Err(format!("{value} > {LIMIT}")) }
+    }
+}
+impl From<Percent> for u8 {
+    fn from(p: Percent) -> u8 { p.0 }
+}
+
+pub fn total(accounts: &[Account]) -> i64 {
+    accounts.iter().fold(0i64, |sum, a| sum.wrapping_add(a.balance_cents))
+}
+pub fn reclassify(a: Account, kind: Kind) -> Account { Account { kind, ..a } }
+pub fn interest(p: Percent, cents: u32) -> u64 { u64::from(cents) * u64::from(p.0) / 100 }
+pub fn tag_count(a: &Account) -> usize { TAGS(a.tags.len()) }
+
+/// Internally tagged: not the form the harness writes, so no generated value deserializes.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "type"))]
+#[non_exhaustive]
+pub enum Tagged { A, B { x: u8 } }
+pub fn untag(t: Tagged) -> u8 { match t { Tagged::A => 0, Tagged::B { x } => x } }
+"#;
+
+fn write_serde_crate(dir: &Path, limit: u8, tags: &str) {
+    let lib = format!(
+        "const LIMIT: u8 = {limit};\n#[allow(non_snake_case)] fn TAGS(n: usize) -> usize {{ {tags} }}\n{SERDE_ORIGINAL}"
+    );
+    write_crate(dir, "bank", &lib);
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"bank\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n\n\
+         [dependencies]\nserde = { version = \"1\", features = [\"derive\"], optional = true }\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_serde_fallback_builds_what_the_harness_cannot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let original = tmp.path().join("original");
+    let same = tmp.path().join("r00");
+    let divergent = tmp.path().join("r01");
+    write_serde_crate(&original, 100, "n");
+    write_serde_crate(&same, 100, "n");
+    // Refuses percentages over 50, and counts at most three tags.
+    write_serde_crate(&divergent, 50, "n.min(3)");
+
+    let source = CrateSource::load(&original).unwrap();
+    let selected = select(&source, &FnFilter::all());
+    let report = ExtractReport {
+        schema_version: 1,
+        targets: selected.iter().map(TargetEntry::from).collect(),
+        types: user_types(&source, &selected),
+        changes: Vec::new(),
+        tests: Vec::new(),
+        unconverted_doctests: Vec::new(),
+        renames: None,
+    };
+    let targets: Vec<_> = plan(&report)
+        .into_iter()
+        .map(|p| match p {
+            Planned::Exercised(t) => t,
+            Planned::Skipped { path, reason } => panic!("{path}: {reason}"),
+        })
+        .collect();
+    let names: Vec<&str> = targets.iter().map(|t| t.path.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "crate::total",
+            "crate::reclassify",
+            "crate::interest",
+            "crate::tag_count",
+            "crate::untag"
+        ]
+    );
+
+    let harness = tmp.path().join("harness");
+    let spec = molde_diff::HarnessSpec {
+        original: &original,
+        rebuilds: vec![("r00".into(), &same), ("r01".into(), &divergent)],
+        targets: targets.clone(),
+        types: &report.types,
+        renames: None,
+        sizes: Sizes {
+            max_collection_len: 8,
+            max_string_len: 16,
+        },
+    };
+    generate(&spec, &harness).unwrap();
+    let manifest = fs::read_to_string(harness.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("features = [\"serde\"]"), "{manifest}");
+    fetch_dependencies(&harness).unwrap();
+    let mut sandbox =
+        Sandbox::local(&harness, Limits::default(), Duration::from_secs(1800)).unwrap();
+    build(&mut sandbox).unwrap();
+
+    let run = |sandbox: &mut Sandbox, target: usize, rebuild: &str| {
+        let path = &targets[target].path;
+        run_pair(
+            sandbox,
+            PairArgs {
+                target,
+                rebuild,
+                cases: 300,
+                seed: pair_seed(7, path, rebuild),
+                timeout_ms: 1000,
+            },
+        )
+        .unwrap()
+    };
+
+    // A verbatim copy agrees everywhere. Every case ran: the original's `Deserialize` accepted
+    // values generated with serde's names (`balanceCents`, `checking`).
+    for (index, target) in targets.iter().enumerate().take(4) {
+        let pair = run(&mut sandbox, index, "r00");
+        assert!(pair.divergences.is_empty(), "{}: {pair:?}", target.path);
+        assert_eq!(pair.end, End::Completed, "{}", target.path);
+        assert_eq!(pair.cases, 300, "{}", target.path);
+    }
+
+    // untag: the original refuses every value, and the pair says why.
+    let pair = run(&mut sandbox, 4, "r00");
+    let End::Aborted { reason } = &pair.end else {
+        panic!("{pair:?}")
+    };
+    assert!(reason.contains("`Deserialize` refused"), "{reason}");
+
+    // total and reclassify: the same in the rebuild, results compared as serde's JSON.
+    assert!(run(&mut sandbox, 0, "r01").divergences.is_empty());
+    assert!(run(&mut sandbox, 1, "r01").divergences.is_empty());
+
+    // interest: the rebuild's `Deserialize` refuses what the original accepts. Only values the
+    // original accepts are generated, so no percentage is over 100; the smallest the rebuild
+    // refuses is 51.
+    let pair = run(&mut sandbox, 2, "r01");
+    assert_eq!(pair.end, End::Completed);
+    let first = pair.divergences.first().expect("a divergence");
+    assert!(first.input.starts_with("(Percent(51), "), "{first:?}");
+    assert_eq!(first.input_json[0], serde_json::json!(51));
+    assert!(matches!(first.original, Observation::Value(_)), "{first:?}");
+    let Observation::Panic(Some(message)) = &first.rebuilt else {
+        panic!("{first:?}")
+    };
+    assert!(message.contains("does not deserialize"), "{message}");
+
+    // tag_count: a map inside a private field, generated as a JSON object.
+    let pair = run(&mut sandbox, 3, "r01");
+    let first = pair.divergences.first().expect("a divergence");
+    assert_eq!(
+        first.input_json[0]["tags"].as_array().map(Vec::len),
+        Some(4),
+        "{first:?}"
+    );
+    assert_eq!(first.original, Observation::Value("4".into()));
+    assert_eq!(first.rebuilt, Observation::Value("3".into()));
+}

@@ -79,6 +79,12 @@ Crate types need neither `Clone` nor `Debug`: the harness generates *mirrors* of
 with `Clone`), and each side builds its own value from a mirror by a generated structural conversion. Fully public
 types only; the serde fallback is part 2. Details: OPEN_QUESTIONS, "Choices made in T3.3 part 1".
 
+## Built in T3.3 (part 2)
+
+Types that cannot be built field by field but derive serde's traits still go through mirrors: each side deserializes
+the mirror's JSON, and a `prop_filter` keeps the values the original accepts, so shrinking stays within valid
+inputs. Details: OPEN_QUESTIONS, "Choices made in T3.3 part 2".
+
 ## Alternatives considered
 
 - **quickcheck.** Simpler, but shrinking is per type rather than integrated, which gives worse minimal inputs for

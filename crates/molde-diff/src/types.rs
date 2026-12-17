@@ -13,8 +13,12 @@
 //!
 //! [`Observe`]: ../../harness/support.rs
 //!
-//! Only types that code outside the crate can build and read are supported here: every field
-//! public, nothing `#[non_exhaustive]` (see [`unsupported_type`]).
+//! Types that code outside the crate cannot build field by field (a private field,
+//! `#[non_exhaustive]`) go through serde when they derive `Serialize` and `Deserialize` (the
+//! fallback): the mirror is written as the JSON serde reads, with serde's names, each side
+//! deserializes it, strategies keep only what the original accepts, and values are observed as
+//! canonical JSON (`harness/serde_support.rs`). Not in obfuscated runs, where a rebuild's serde
+//! names differ (see [`unsupported_type`]).
 //!
 //! A type can contain itself only through a collection (there is no `Box` in the model), so
 //! recursion is bounded by a depth: a strategy at depth 0 generates empty collections of the
@@ -23,7 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use molde_extract::{Fields, RenameMap, Shape, Ty, UserType};
+use molde_extract::{Fields, RenameMap, Shape, Ty, UserType, Variant};
 
 use crate::codegen::{ORIG, Sizes, rust_path, tuple};
 
@@ -66,9 +70,11 @@ fn reachable<'a>(
 }
 
 /// Why the crate's types that `tys` use are beyond the harness. `None` when it supports them.
+/// `obfuscated`: the rebuilds have other names than the original.
 pub(crate) fn unsupported_types<'a>(
     tys: impl IntoIterator<Item = &'a Ty>,
     types: &'a [UserType],
+    obfuscated: bool,
 ) -> Option<String> {
     let (paths, missing) = reachable(tys, types);
     if let Some(path) = missing.first() {
@@ -79,20 +85,26 @@ pub(crate) fn unsupported_types<'a>(
     types
         .iter()
         .filter(|t| paths.contains(&t.path))
-        .find_map(unsupported_type)
+        .find_map(|t| unsupported_type(t, obfuscated))
 }
 
 /// Why the harness cannot build and read values of `def`.
-pub(crate) fn unsupported_type(def: &UserType) -> Option<String> {
+pub(crate) fn unsupported_type(def: &UserType, obfuscated: bool) -> Option<String> {
     let path = &def.path;
     let Some(shape) = &def.shape else {
         let error = def.shape_error.as_deref().unwrap_or("unknown reason");
         return Some(format!("the fields of `{path}` cannot be modeled: {error}"));
     };
-    if !def.public {
+    if !def.public && !def.serde {
         return Some(format!(
-            "`{path}` has private fields or is non-exhaustive, which the harness does not \
-             support yet (serde fallback, T3.3 part 2)"
+            "`{path}` has private fields or is non-exhaustive, and does not derive serde's \
+             `Serialize` and `Deserialize`"
+        ));
+    }
+    if !def.public && obfuscated {
+        return Some(format!(
+            "`{path}` is built through serde, and an obfuscated rebuild serializes other field \
+             and variant names (not supported yet)"
         ));
     }
     if matches!(shape, Shape::Enum { variants } if variants.is_empty()) {
@@ -132,6 +144,20 @@ impl<'a> Types<'a> {
             .map(|(i, t)| (t.path.as_str(), i))
             .collect();
         Self { defs, ids, renames }
+    }
+
+    /// Whether some of the types are built through serde (the fallback), which the harness
+    /// then needs, with these features of the crate.
+    pub fn serde_features(&self) -> Option<BTreeSet<String>> {
+        if !self.defs.iter().any(|d| via_serde(d)) {
+            return None;
+        }
+        Some(
+            self.defs
+                .iter()
+                .filter_map(|d| d.serde_feature.clone())
+                .collect(),
+        )
     }
 
     fn id(&self, path: &str) -> Option<usize> {
@@ -382,11 +408,7 @@ impl<'a> Types<'a> {
                         style(f),
                         field_list(f, "Observe")
                     ),
-                    format!(
-                        "{pattern} => support::json_fields(out, None, {}, &[{}]),",
-                        style(f),
-                        field_list(f, "Json")
-                    ),
+                    format!("{pattern} => {},", json_call(None, f)),
                     self.fields_strategy(f, &name, sizes),
                 )
             }
@@ -411,10 +433,8 @@ impl<'a> Types<'a> {
                     );
                     let _ = write!(
                         j,
-                        "\n            {pattern} => support::json_fields(out, Some({:?}), {}, &[{}]),",
-                        display(&v.name),
-                        style(&v.fields),
-                        field_list(&v.fields, "Json")
+                        "\n            {pattern} => {},",
+                        json_call(Some(v), &v.fields)
                     );
                     s.push(format!(
                         "{}.boxed()",
@@ -427,6 +447,17 @@ impl<'a> Types<'a> {
                 );
                 (o, j, strategy)
             }
+        };
+        // Through serde, only the values the original's `Deserialize` accepts.
+        let strategy = if via_serde(def) {
+            format!(
+                "{strategy}.prop_filter(\"a value that `{}` deserializes\", |m| \
+                 serde_support::accepts::<{}>(m))",
+                def.path,
+                self.side_path(def, ORIG)
+            )
+        } else {
+            strategy
         };
         let _ = write!(
             out,
@@ -459,6 +490,14 @@ impl<'a> Types<'a> {
     /// For side `dep`: the conversion from the mirror, and `Observe` for its type.
     fn side_items(&self, id: usize, def: &UserType, shape: &Shape, dep: &str) -> String {
         let path = self.side_path(def, dep);
+        if via_serde(def) {
+            return format!(
+                "fn {dep}_u{id}(m: U{id}) -> {path} {{\n    serde_support::build(&m, {:?})\n}}\n\
+                 impl Observe for {path} {{\n    fn observe(&self, out: &mut String) {{\n        \
+                 serde_support::observe(self, out)\n    }}\n}}\n\n",
+                def.path
+            );
+        }
         let mut convert = String::new();
         let mut observe = String::new();
         match shape {
@@ -548,6 +587,70 @@ impl<'a> Types<'a> {
                 format!("{path} {{ {} }}", items.join(", "))
             }
         }
+    }
+}
+
+/// Whether the harness builds and reads values of `def` through serde: it cannot do it field by
+/// field (the fallback, SPEC.md §5.4).
+fn via_serde(def: &UserType) -> bool {
+    !def.public
+}
+
+/// The `support::json_fields` call for a struct (`variant` is `None`) or a variant whose fields
+/// are bound to `f0`, `f1`..., with the names serde reads when `support::serde_mode()` is on.
+fn json_call(variant: Option<&Variant>, fields: &Fields) -> String {
+    let call = |serde: bool| {
+        let name = variant.map_or_else(
+            || "None".to_owned(),
+            |v| {
+                format!(
+                    "Some({:?})",
+                    name_as(&v.name, v.serde_name.as_deref(), serde)
+                )
+            },
+        );
+        let names: Vec<String> = match fields {
+            Fields::Named { fields } => fields
+                .iter()
+                .map(|f| name_as(&f.name, f.serde_name.as_deref(), serde))
+                .collect(),
+            _ => (0..fields.types().len()).map(|i| i.to_string()).collect(),
+        };
+        let items: Vec<String> = fields
+            .types()
+            .iter()
+            .zip(names)
+            .enumerate()
+            .map(|(i, (ty, n))| {
+                // Mirrors hold maps of the crate's types as vectors of pairs.
+                let map =
+                    matches!(ty, Ty::HashMap { .. } | Ty::BTreeMap { .. }) && Types::has_user(ty);
+                if map {
+                    format!("({n:?}, &support::AsMap(f{i}) as &dyn Json)")
+                } else {
+                    format!("({n:?}, f{i} as &dyn Json)")
+                }
+            })
+            .collect();
+        format!(
+            "support::json_fields(out, {name}, {}, &[{}])",
+            style(fields),
+            items.join(", ")
+        )
+    };
+    let (plain, serde) = (call(false), call(true));
+    if plain == serde {
+        plain
+    } else {
+        format!("if support::serde_mode() {{ {serde} }} else {{ {plain} }}")
+    }
+}
+
+/// A field or variant name as `Debug` shows it, or as serde reads it.
+fn name_as(name: &str, serde_name: Option<&str>, serde: bool) -> String {
+    match serde_name {
+        Some(renamed) if serde => renamed.to_owned(),
+        _ => display(name),
     }
 }
 

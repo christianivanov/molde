@@ -89,7 +89,7 @@ pub fn plan(report: &ExtractReport) -> Vec<Planned> {
                     "extract.json has no signature for it (extracted by an older molde)".into()
                 }));
             };
-            if let Some(reason) = unsupported(signature, &report.types) {
+            if let Some(reason) = unsupported(signature, &report.types, report.renames.is_some()) {
                 return skip(reason);
             }
             Planned::Exercised(HarnessTarget {
