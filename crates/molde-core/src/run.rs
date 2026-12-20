@@ -395,6 +395,16 @@ impl RunLayout {
         self.root.join("divergences.jsonl")
     }
 
+    /// `overfit.json`: which rebuilds overfit which targets (`molde classify`).
+    pub fn overfit_json(&self) -> PathBuf {
+        self.root.join("overfit.json")
+    }
+
+    /// Each rebuild with its hidden tests put back, as the overfit check ran it.
+    pub fn overfit(&self) -> PathBuf {
+        self.root.join("overfit")
+    }
+
     pub fn gaps(&self) -> PathBuf {
         self.root.join("gaps.json")
     }

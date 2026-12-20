@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 molde-agent.workspace = true
+molde-classify.workspace = true
 molde-core.workspace = true
 molde-diff.workspace = true
 molde-extract.workspace = true

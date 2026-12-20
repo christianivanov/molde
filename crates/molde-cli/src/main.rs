@@ -7,6 +7,7 @@
 //! - `3`: calibration failed, results are untrusted
 
 mod calibrate;
+mod classify;
 mod diff;
 mod extract;
 mod harness;
@@ -69,8 +70,12 @@ enum Command {
         #[arg(long)]
         run: Option<String>,
     },
-    /// Classify divergences into gaps
-    Classify,
+    /// Classify the rebuilds and their divergences (so far: which rebuilds overfit)
+    Classify {
+        /// The run to classify, such as 2026-12-13T01-50-00Z (default: the latest)
+        #[arg(long)]
+        run: Option<String>,
+    },
     /// Propose tests that close the gaps
     Propose {
         /// Write the accepted tests into the target as a patch
@@ -110,8 +115,8 @@ impl Command {
             | Command::Rebuild { .. }
             | Command::Init { .. }
             | Command::Diff { .. }
-            | Command::Calibrate { .. } => None,
-            Command::Classify => Some("T4.2"),
+            | Command::Calibrate { .. }
+            | Command::Classify { .. } => None,
             Command::Report { .. } => Some("T4.3"),
             Command::Propose { .. } => Some("T5.1"),
             Command::Run { .. } => Some("T5.3"),
@@ -136,6 +141,7 @@ fn main() -> ExitCode {
             allow_unsandboxed,
         }),
         Command::Diff { run } => diff::diff(&diff::Options { run }),
+        Command::Classify { run } => classify::classify(&classify::Options { run }),
         Command::Calibrate { run } => match calibrate::calibrate(&calibrate::Options { run }) {
             Ok(true) => Ok(()),
             Ok(false) => return ExitCode::from(EXIT_UNCALIBRATED),

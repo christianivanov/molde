@@ -17,6 +17,7 @@ molde-extract = { path = "crates/molde-extract" }
 molde-sandbox = { path = "crates/molde-sandbox" }
 molde-agent = { path = "crates/molde-agent" }
 molde-diff = { path = "crates/molde-diff" }
+molde-classify = { path = "crates/molde-classify" }
 
 anyhow = "1.0"
 clap = { version = "4.6", features = ["derive"] }

@@ -284,8 +284,10 @@ fn molde_gap_is_leap_1900() {
 
 ### 5.3 Overfit: `fizz`
 
-One rebuild of `fizz(u32) -> String` passes every visible test by matching on the exact inputs those tests use. It fails
-the hidden tests, so it is flagged **overfit** and excluded from the index. It does not count as evidence of a gap.
+One rebuild of `fizz(u32) -> String` passes every visible test by matching on the exact inputs those tests use. Its
+match arms compare the input with six literals of the visible tests, so it is flagged **overfit** and excluded from the
+index; a rebuild that special-cased only the visible inputs would also fail the hidden tests. It does not count as
+evidence of a gap.
 
 ### 5.4 Fully specified: `add`
 
@@ -410,7 +412,7 @@ actual spend. Measuring that cost is hypothesis H5.
 | M1 | Extraction: blank crate, test split, obfuscation | done |
 | M2 | Sandbox and agents (mock, Claude Code, API) | in progress |
 | M3 | Differential harness and calibration | done |
-| M4 | Classification, metrics, reports | |
+| M4 | Classification, metrics, reports | in progress |
 | M5 | Proposals, kill-check, closed loop | |
 | M6 | Contamination probe | |
 | M7 | Benchmark on real crates and published results | |

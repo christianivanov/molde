@@ -417,6 +417,17 @@ dependencies = [
 [[package]]
 name = "molde-classify"
 version = "0.1.0-dev"
+dependencies = [
+ "molde-extract",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "syn",
+ "tempfile",
+ "thiserror",
+ "toml",
+]
 
 [[package]]
 name = "molde-cli"
@@ -425,6 +436,7 @@ dependencies = [
  "anyhow",
  "clap",
  "molde-agent",
+ "molde-classify",
  "molde-core",
  "molde-diff",
  "molde-extract",

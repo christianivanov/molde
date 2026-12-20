@@ -659,6 +659,46 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   Excluding or normalizing nondeterministic functions automatically is left to the user for now (`[diff.normalize]`
   or `[target] exclude`).
 
+### Choices made in T4.1 where the spec was silent — §5.5 (overfit), §6
+
+- **`molde classify [--run <id>]`** does overfit detection for now; T4.2 adds the gaps to the same command. It works on
+  the successful rebuilds of a run and writes `overfit.json` (`schema_version` 1): per rebuild, how its hidden tests
+  went, which targets hardcode test literals and with which literals, and the verdict `overfit`, the targets it
+  overfits. The copies the hidden tests ran in stay under `overfit/`, for inspection.
+- **Overfit is per rebuild and target**, as §6 needs it (`overfit_rate` per function, `S` = non-overfit rebuilds). A
+  failed hidden test makes the rebuild overfit the targets the test names (an associated function counts when its self
+  type is named too); a test that names none, through a helper or a macro, counts against every target.
+- **Hidden tests** are put back into a copy of the rebuild, in their file and inline modules, as text inserted before
+  the module's closing brace (the agent's code is not reprinted). Missing modules are created with `use super::*;`,
+  and missing test files are created, registered as `[[test]]` when the crate has `autotests = false`, with
+  `extern crate` in edition 2015. The copy runs in an offline execution sandbox (ADR-003): first
+  `cargo test --no-run`, then `cargo test --no-fail-fast` with stderr into stdout, so that each `test ... ok` line
+  follows the `Running` line of its binary. A hidden test is found by binary and full name (file module path, inline
+  modules, function name; every `fn` inside a test macro), or by a unique suffix when `#[path]` breaks the file path.
+  - **Failed** and **timed out** (the run hit its timeout before reporting the test) count as failures. **Ignored**,
+    and **not found** in the output, do not.
+  - If the hidden tests do not compile against a rebuild, that rebuild gets no evidence from them (`did_not_compile`,
+    with Cargo's errors). A private helper they need keeps its signature in the blank crate (Q10), so this should
+    not happen; a warning says so when it happens for every rebuild.
+  - **No baseline on the original.** The original copy has no `tests/` and runs its doctests natively, and under
+    obfuscation its names differ, so it cannot run the same assembled tests. The hidden tests are the target's own
+    and are assumed to pass on it; a warning names any hidden test that every rebuild fails (from two rebuilds up).
+- **The literal heuristic.** The literals of the visible tests are all the literals in the blank crate's test code
+  (`#[cfg(test)]` and `#[test]` items in `src/`, everything in `tests/`, macro arguments included; docs and `cfg`
+  attributes excluded). In each function of a rebuild outside test code, an *input* is a parameter, seen through `&`,
+  `*`, parentheses, a cast, a field, an index or a method call without arguments. The literals an input meets are
+  those in the patterns of a `match` on it (or on a tuple with it, element by element) and of `matches!`, on the other
+  side of `==` or `!=`, and in `[a, b].contains(&input)`. Ranges are rules, not answers, and do not count; nor do
+  trivial values (-1 to 2, 0.0 and ±1.0, empty strings). A target **hardcodes** when 3 distinct visible-test literals
+  meet its inputs, in its body or in the functions it calls (by name, transitively; other targets are judged on
+  their own). On the fixtures, it catches the hardcoded FizzBuzz (6 literals) and nothing else; the general
+  FizzBuzz rebuilds match on `(n % 3, n % 5)`, which is not an input. A function whose spec is a table looks the
+  same; the report lists the literals so that a reader can judge.
+- **The overfit fixture's hardcoded rebuild passes its hidden test**: it hardcodes the inputs of the whole suite, and
+  the hidden one (`plain_numbers`, inputs 1 and 7) falls into its `_ => n.to_string()` arm. The literal heuristic
+  catches it. The hidden-test path is tested on a crate written by the test, with a rebuild that special-cases
+  exactly the hidden inputs.
+
 ### License — §16
 
 `LICENSE` in the repository is Apache-2.0, and the crates declare `license = "Apache-2.0"`. Changing to AGPL-3.0 later
