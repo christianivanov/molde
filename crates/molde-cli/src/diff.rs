@@ -75,7 +75,7 @@ pub fn diff(options: &Options) -> anyhow::Result<()> {
         std::fs::remove_file(layout.gaps())
             .with_context(|| format!("cannot remove {}", layout.gaps().display()))?;
     }
-    crate::report::discard(&layout)?;
+    crate::propose::discard(&layout)?;
 
     if !targets.is_empty() {
         ensure_original(&layout, &manifest)?;

@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use molde_classify::{Feature, Gap};
 use molde_diff::{Normalize, Verdict};
+use molde_propose::{Proposal, Verdict as Check};
 
 use crate::model::{FunctionReport, LeftOut, Metrics, Report, Status};
 use crate::{cut, percent, plural};
@@ -107,6 +108,9 @@ fn setup(report: &Report, out: &mut String) -> std::fmt::Result {
     }
     out("Tests", tests)?;
     out("Calibration", calibration(report).to_owned())?;
+    if let Some(proposals) = &report.proposals {
+        out("Proposed tests", proposed(proposals))?;
+    }
     let cost = &report.cost;
     out(
         "Cost of the rebuilds",
@@ -115,6 +119,18 @@ fn setup(report: &Report, out: &mut String) -> std::fmt::Result {
             (unknown, all) if unknown == all => "not reported".to_owned(),
             (unknown, _) => format!("${:.2}, and {unknown} not reported", cost.known_usd),
         },
+    )
+}
+
+/// `3 accepted, for 5 gaps`.
+pub(crate) fn proposed(proposals: &[Proposal]) -> String {
+    let accepted = proposals
+        .iter()
+        .filter(|p| matches!(p.verdict, Check::Accepted { .. }))
+        .count();
+    format!(
+        "{accepted} accepted, for {}",
+        plural(proposals.len(), "gap")
     )
 }
 
@@ -280,6 +296,9 @@ fn gaps(report: &Report, out: &mut String) -> std::fmt::Result {
     )?;
     for (function, gap) in ranked.iter().take(MAX_GAPS) {
         one_gap(function, gap, out)?;
+        if let Some(proposal) = report.proposal(gap) {
+            one_proposal(proposal, out)?;
+        }
     }
     if ranked.len() > MAX_GAPS {
         writeln!(
@@ -323,6 +342,24 @@ fn one_gap(function: &FunctionReport, gap: &Gap, out: &mut String) -> std::fmt::
         writeln!(out, "| {} | {does} |", behavior.rebuilds.join(", "))?;
     }
     Ok(())
+}
+
+fn one_proposal(proposal: &Proposal, out: &mut String) -> std::fmt::Result {
+    match (&proposal.verdict, &proposal.test) {
+        (Check::Accepted { kills }, Some(test)) => {
+            // Longer than any run of backticks in the code.
+            let longest = test.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+            let fence = "`".repeat(longest.max(2) + 1);
+            writeln!(
+                out,
+                "\nThis test passes on the original and fails on {}:\n\n{fence}rust\n{}\n{fence}",
+                kills.join(", "),
+                test.trim_end()
+            )
+        }
+        (Check::Accepted { .. }, None) => Ok(()),
+        (Check::Rejected { reason }, _) => writeln!(out, "\nNo test proposed: {reason}."),
+    }
 }
 
 /// The functions without a tightness, and why.

@@ -12,6 +12,7 @@ molde-classify.workspace = true
 molde-core.workspace = true
 molde-diff.workspace = true
 molde-extract.workspace = true
+molde-propose.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

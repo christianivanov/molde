@@ -18,6 +18,7 @@ molde-sandbox = { path = "crates/molde-sandbox" }
 molde-agent = { path = "crates/molde-agent" }
 molde-diff = { path = "crates/molde-diff" }
 molde-classify = { path = "crates/molde-classify" }
+molde-propose = { path = "crates/molde-propose" }
 molde-report = { path = "crates/molde-report" }
 
 anyhow = "1.0"

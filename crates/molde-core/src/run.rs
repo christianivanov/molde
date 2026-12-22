@@ -419,6 +419,11 @@ impl RunLayout {
         self.root.join("proposals")
     }
 
+    /// `proposals.json`: a test for each gap, and the kill-check's verdict (`molde propose`).
+    pub fn proposals_json(&self) -> PathBuf {
+        self.proposals().join("proposals.json")
+    }
+
     pub fn report_md(&self) -> PathBuf {
         self.root.join("report.md")
     }

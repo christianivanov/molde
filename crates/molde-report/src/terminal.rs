@@ -1,6 +1,6 @@
 //! The summary `molde report` prints (SPEC.md §5.7).
 
-use crate::markdown::{calibration, headline, left_out, tightness};
+use crate::markdown::{calibration, headline, left_out, proposed, tightness};
 use crate::model::{Report, Status};
 use crate::percent;
 
@@ -49,6 +49,10 @@ pub fn terminal(report: &Report) -> String {
             }
         }
         lines.push(line);
+    }
+    if let Some(proposals) = &report.proposals {
+        lines.push(String::new());
+        lines.push(format!("proposed tests: {}", proposed(proposals)));
     }
     let left: Vec<String> = report
         .functions

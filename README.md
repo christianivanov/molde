@@ -10,9 +10,9 @@
 </p>
 
 > **Status: pre-alpha, research prototype.** The design is complete ([SPEC.md](SPEC.md)). The implementation is under
-> way: `molde extract`, `rebuild`, `calibrate`, `diff`, `classify` and `report` work on the project's test fixtures;
-> proposals and the closed loop do not exist yet. No results have been measured: the examples below come from those
-> fixtures, which have planted gaps, and they show what molde is designed to report.
+> way: `molde extract`, `rebuild`, `calibrate`, `diff`, `classify`, `propose` and `report` work on the project's test
+> fixtures; `propose --apply` and the closed loop do not exist yet. No results have been measured: the examples below
+> come from those fixtures, which have planted gaps, and they show what molde is designed to report.
 
 *Molde* is Spanish for *mold*. The tests are the mold, and the code is what gets cast from it.
 
@@ -254,10 +254,13 @@ original's choice, and it kills rebuild A:
 
 ```rust
 #[test]
-fn molde_gap_median_even_length() {
-    assert_eq!(median(&[0.0, 1.0]), Some(0.5));
+fn median_g00() {
+    assert_eq!(stats::median(&[0.0, 1.0]), Some(0.5));
 }
 ```
+
+The input is shortened here: the one molde finds today is longer, because shrinking removes one element at a time and
+an odd length hides the difference ([Q18](docs/OPEN_QUESTIONS.md)).
 
 ### 5.2 Surprise: `is_leap`
 
@@ -265,21 +268,23 @@ fn molde_gap_median_even_length() {
 pub fn is_leap(year: u32) -> bool
 ```
 
-The original has a planted bug: it implements only the divisible-by-4 rule. The tests (2024, 2023, 2000) all happen to
-agree with it. Every rebuild implements the full Gregorian rule.
+The original has a planted bug: it forgets that multiples of 400 are leap years. The tests cover the 4- and 100-year
+rules (2024, 2023, 1900) but no multiple of 400, so they pass. Every rebuild implements the full Gregorian rule.
 
 | Input | Original | Rebuilds (5 of 5) |
 |-------|----------|-------------------|
-| `1900` | `true` | `false` |
+| `0` | `false` | `true` |
 
-All the rebuilds agree and the original is the outlier, so this is a **surprise**. The proposal is emitted with a
-warning, because the right fix might be the code and not the test:
+Year 0 is the smallest multiple of 400; 2000 gives the same. All the rebuilds agree and the original is the outlier, so
+this is a **surprise**. The proposal is emitted with a warning, because the right fix might be the code and not the
+test:
 
 ```rust
-// molde: surprise — confirm this is intended behavior, otherwise it may be a bug
+// molde: surprise — confirm this is intended behavior, otherwise it may be a bug.
+// In 5 of 5 independent implementations that pass the other tests, it returns true.
 #[test]
-fn molde_gap_is_leap_1900() {
-    assert!(is_leap(1900));
+fn is_leap_g00() {
+    assert!(!buggy::is_leap(0));
 }
 ```
 
@@ -414,7 +419,7 @@ actual spend. Measuring that cost is hypothesis H5.
 | M2 | Sandbox and agents (mock, Claude Code, API) | in progress |
 | M3 | Differential harness and calibration | done |
 | M4 | Classification, metrics, reports | done |
-| M5 | Proposals, kill-check, closed loop | |
+| M5 | Proposals, kill-check, closed loop | in progress |
 | M6 | Contamination probe | |
 | M7 | Benchmark on real crates and published results | |
 

@@ -28,6 +28,18 @@ an LLM would plausibly write. Consider two prompt modes (`natural`, `diverse`: "
 interpretation where the tests allow it") and a model mix. Measure the pairwise diversity of rebuilds and report it.
 *Decide by:* T2.3.
 
+### Q18. Some minimal inputs are far from minimal — §5.4.4, §5.6.1
+
+In the `stats` fixture, the difference between the lower middle and the mean of the two needs an even length. proptest
+shrinks a vector by removing one element at a time; from an even length that always gives an odd one, on which both
+sides agree, so it stops there. The gap is right, but its input has 14 elements where `[0.0, 1.0]` would do, and the
+proposed test (§5.6) inherits it: correct, and hard to read.
+
+*Proposal:* after proptest's own shrinking, a second pass in the harness that removes pairs and halves of the elements
+of collections and strings, and replaces floats with small whole numbers, keeping a step only if both sides still
+differ.
+*Decide by:* T7.2, before running on real crates.
+
 ## Feasibility
 
 ## Process
@@ -765,7 +777,7 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   as the spec says "body". It has no interval: functions share the same rebuilds, so they are not independent samples,
   and treating them as such would make the interval too narrow.
 - **Order.** Functions by divergence rate (Q2); gaps by class, then by number of inputs. `report.md` shows 20 gaps in
-  full, the terminal 10 functions, and `report.json` everything. Proposed tests join the gaps with T5.1.
+  full, the terminal 10 functions, and `report.json` everything. Proposed tests join the gaps (T5.1).
 - **Numbers read back exactly**: `serde_json` runs with `float_roundtrip`. Without it, a rate written as `0.2` was read
   as `0.19999999999999998`, and the same could happen to a float in `input_json`.
 - **`--fail-under`** belongs to `molde run` (§10) and comes with it.
@@ -777,6 +789,27 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   with a proptest release, and which rebuilds differ cannot. Every gap found must be expected, except in `stats`, whose
   floats split the rebuilds in more ways than the planted ones (`more_gaps`).
 - The expectations hold with every test visible (`hidden_ratio = 0`), so they do not depend on the split.
+
+### Choices made in T5.1 where the spec was silent — §5.6
+
+- **`molde propose`** reads `gaps.json` and writes `proposals/proposals.json` (every gap, its test and the verdict) and
+  `proposals/molde_gaps.rs` (the accepted tests, ready to copy). It prints the verdicts and the accepted tests.
+  `--apply` and the patch are T5.3, and `[propose] generalize` does nothing until T5.2. Running `diff` or `classify`
+  again discards the proposals. Copying the file over an earlier `tests/molde_gaps.rs` loses its tests, and the names
+  start again at `g00`: `--apply` (T5.3) must add to it instead.
+- **The tests are integration tests** of the public function, with the original's names. For the rebuilds of an
+  obfuscated crate, the same tests are written with the obfuscated names.
+- **What is asserted.** `assert_eq!` on the value, `assert!` for a `bool`, `#[should_panic]` for a panic, without its
+  message. A result with a NaN equals nothing, so its `Debug` text is compared, unless it also has a user type or a
+  hashed collection. A gap has no test, and says why, when the original hangs or crashes on its input, when a value can
+  only be built inside the crate, or when the test does not compile, such as for a type without `PartialEq`.
+- **`==` is the judge.** molde tells `-0.0` from `0.0`, and `assert_eq!` does not, so a gap with only that difference
+  has no test. The kill-check finds this by itself.
+- **The kill-check** runs in the offline execution sandbox, first on the original and then on every successful rebuild.
+  A test must fail on one of its gap's rebuilds; the others it fails on are listed too. A test whose process dies fails.
+  One that does not end is a kill only if that rebuild also hung on the input in `molde diff`: otherwise a slow machine
+  would accept tests. One that gives no result on a rebuild does not kill it.
+- **Overfit rebuilds** take part in the check and can appear among the kills, but are never the gap's own.
 
 ### License — §16
 

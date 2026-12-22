@@ -55,8 +55,36 @@ pub fn assemble(
     Ok(())
 }
 
-/// The start of a test file the rebuild does not have, registered in `Cargo.toml` if the crate
-/// does not discover its tests.
+/// Copies the crate in `krate` into `out`, which must not exist, with `text` as its integration
+/// test `file` (`tests/name.rs`), replacing one of the same name. Returns what the file starts
+/// with before `text`: in edition 2015, the library's `extern crate`.
+pub fn with_test_file(
+    krate: &Path,
+    file: &Path,
+    text: &str,
+    out: &Path,
+) -> Result<String, ClassifyError> {
+    copy_dir(krate, out)?;
+    let start = new_test_file(out, file)?;
+    write(&out.join(file), &(start.clone() + text))?;
+    Ok(start)
+}
+
+/// The library's name in Rust paths, from the manifest of the crate in `root`.
+pub fn crate_lib_name(root: &Path) -> Result<String, ClassifyError> {
+    let path = root.join("Cargo.toml");
+    let bad = |message: String| ClassifyError::Manifest {
+        path: path.clone(),
+        message,
+    };
+    let manifest: toml::Table = read(&path)?
+        .parse()
+        .map_err(|e: toml::de::Error| bad(e.to_string()))?;
+    lib_name(&manifest).ok_or_else(|| bad("it names no package".to_owned()))
+}
+
+/// The start of a test file of molde's, registered in `Cargo.toml` if the crate does not discover
+/// its tests and does not name it.
 fn new_test_file(root: &Path, file: &Path) -> Result<String, ClassifyError> {
     let path = root.join("Cargo.toml");
     let mut manifest: toml::Table =
@@ -80,13 +108,12 @@ fn new_test_file(root: &Path, file: &Path) -> Result<String, ClassifyError> {
         let mut target = toml::Table::new();
         let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned());
         target.insert("name".into(), toml::Value::String(stem.unwrap_or_default()));
-        target.insert(
-            "path".into(),
-            toml::Value::String(file.to_string_lossy().replace('\\', "/")),
-        );
+        let at = toml::Value::String(file.to_string_lossy().replace('\\', "/"));
+        target.insert("path".into(), at.clone());
         if let toml::Value::Array(targets) = manifest
             .entry("test")
             .or_insert_with(|| toml::Value::Array(Vec::new()))
+            && !targets.iter().any(|t| t.get("path") == Some(&at))
         {
             targets.push(toml::Value::Table(target));
         }

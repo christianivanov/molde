@@ -7,6 +7,7 @@ use molde_core::config::{AgentSpec, Config};
 use molde_core::run::{RebuildId, RebuildRecord, RebuildStatus, RunManifest, TargetInfo};
 use molde_diff::{CalibrationReport, DiffReport};
 use molde_extract::ExtractReport;
+use molde_propose::ProposalsReport;
 use molde_report::{Inputs, LeftOut, Report, ReportError, Status, markdown, terminal};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -18,6 +19,7 @@ struct Run {
     overfit: OverfitReport,
     gaps: GapsReport,
     calibration: Option<CalibrationReport>,
+    proposals: Option<ProposalsReport>,
 }
 
 impl Run {
@@ -29,6 +31,7 @@ impl Run {
             overfit: &self.overfit,
             gaps: &self.gaps,
             calibration: self.calibration.as_ref(),
+            proposals: self.proposals.as_ref(),
         })
     }
 }
@@ -161,6 +164,7 @@ fn run() -> Run {
         overfit: serde_json::from_value(overfit).unwrap(),
         gaps: serde_json::from_value(gaps).unwrap(),
         calibration: None,
+        proposals: None,
     }
 }
 
@@ -292,6 +296,41 @@ fn the_markdown_never_shows_a_bare_number() {
     // The split is part of what was measured.
     has("The agents saw 2 of 3 tests.");
     assert!(!text.to_lowercase().contains("your tests are"), "{text}");
+}
+
+#[test]
+fn the_gaps_show_their_tests() {
+    let mut run = run();
+    assert!(!markdown(&run.report().unwrap()).contains("Proposed tests"));
+    let mut propose = |verdict: Value| {
+        let mut proposal = json!({
+            "gap": "g00", "kind": "ambiguity", "function": "crate::loose",
+            "name": "loose_g00", "test": "#[test]\nfn loose_g00() {}\n"
+        });
+        let fields = proposal.as_object_mut().unwrap();
+        fields.extend(verdict.as_object().unwrap().clone());
+        run.proposals = Some(
+            serde_json::from_value(json!({"schema_version": 1, "proposals": [proposal]})).unwrap(),
+        );
+        run.report().unwrap()
+    };
+    let report = propose(json!({"verdict": "accepted", "kills": ["r00", "r01"]}));
+    let text = markdown(&report);
+    assert!(
+        text.contains(
+            "This test passes on the original and fails on r00, r01:\n\n\
+             ```rust\n#[test]\nfn loose_g00() {}\n```\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("| Proposed tests | 1 accepted, for 1 gap |"));
+    assert!(terminal(&report).contains("proposed tests: 1 accepted, for 1 gap\n"));
+
+    let text = markdown(&propose(
+        json!({"verdict": "rejected", "reason": "it hangs"}),
+    ));
+    assert!(text.contains("No test proposed: it hangs."), "{text}");
+    assert!(!text.contains("```rust"), "{text}");
 }
 
 #[test]

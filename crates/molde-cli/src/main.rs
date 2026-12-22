@@ -12,6 +12,7 @@ mod diff;
 mod extract;
 mod gaps;
 mod harness;
+mod propose;
 mod rebuild;
 mod report;
 mod runs;
@@ -78,8 +79,11 @@ enum Command {
         #[arg(long)]
         run: Option<String>,
     },
-    /// Propose tests that close the gaps
+    /// Propose tests that close the gaps, checked against the original and the rebuilds
     Propose {
+        /// The run to propose for, such as 2026-12-13T01-50-00Z (default: the latest)
+        #[arg(long)]
+        run: Option<String>,
         /// Write the accepted tests into the target as a patch
         #[arg(long)]
         apply: bool,
@@ -122,8 +126,8 @@ impl Command {
             | Command::Diff { .. }
             | Command::Calibrate { .. }
             | Command::Classify { .. }
+            | Command::Propose { .. }
             | Command::Report { .. } => None,
-            Command::Propose { .. } => Some("T5.1"),
             Command::Run { .. } => Some("T5.3"),
             Command::Probe => Some("T6.1"),
             Command::Cost => None,
@@ -147,6 +151,7 @@ fn main() -> ExitCode {
         }),
         Command::Diff { run } => diff::diff(&diff::Options { run }),
         Command::Classify { run } => classify::classify(&classify::Options { run }),
+        Command::Propose { run, apply } => propose::propose(&propose::Options { run, apply }),
         Command::Report { run, format } => report::report(&report::Options { run, format }),
         Command::Calibrate { run } => match calibrate::calibrate(&calibrate::Options { run }) {
             Ok(true) => Ok(()),

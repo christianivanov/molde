@@ -7,6 +7,7 @@ use anyhow::{Context, bail};
 use molde_classify::{GAPS_SCHEMA_VERSION, GapsReport, OVERFIT_SCHEMA_VERSION, OverfitReport};
 use molde_core::run::RunLayout;
 use molde_diff::{CALIBRATION_SCHEMA_VERSION, CalibrationReport};
+use molde_propose::{PROPOSALS_SCHEMA_VERSION, ProposalsReport};
 use molde_report::{Inputs, Report, markdown, terminal};
 use serde::de::DeserializeOwned;
 
@@ -46,6 +47,11 @@ pub fn report(options: &Options) -> anyhow::Result<()> {
         CALIBRATION_SCHEMA_VERSION,
         "molde calibrate",
     )?;
+    let proposals: Option<ProposalsReport> = read(
+        &layout.proposals_json(),
+        PROPOSALS_SCHEMA_VERSION,
+        "molde propose",
+    )?;
     let report = Report::new(&Inputs {
         run: &manifest,
         extract: &extract,
@@ -53,6 +59,7 @@ pub fn report(options: &Options) -> anyhow::Result<()> {
         overfit: &overfit,
         gaps: &gaps,
         calibration: calibration.as_ref(),
+        proposals: proposals.as_ref(),
     })
     .context("the run's files do not go together; run `molde diff` and `molde classify` again")?;
 
@@ -90,7 +97,7 @@ pub fn discard(layout: &RunLayout) -> anyhow::Result<()> {
 
 /// The document at `path`, if `command` wrote it, checked against the schema `version` this
 /// molde reads.
-fn read<T: DeserializeOwned>(
+pub fn read<T: DeserializeOwned>(
     path: &Path,
     version: u32,
     command: &str,

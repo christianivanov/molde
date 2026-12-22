@@ -10,6 +10,7 @@ use molde_core::RunManifest;
 use molde_core::config::{AgentSpec, Blindness};
 use molde_diff::{CalibrationReport, DiffReport, End, Normalize, TargetDiff, Verdict};
 use molde_extract::{ExtractReport, TargetEntry};
+use molde_propose::{Proposal, ProposalsReport};
 use serde::{Deserialize, Serialize};
 
 use crate::metrics::{Interval, mean, weighted_mean, wilson};
@@ -27,6 +28,8 @@ pub struct Inputs<'a> {
     pub gaps: &'a GapsReport,
     /// `None` when `molde calibrate` did not run.
     pub calibration: Option<&'a CalibrationReport>,
+    /// `None` when `molde propose` did not run since the gaps were found.
+    pub proposals: Option<&'a ProposalsReport>,
 }
 
 /// The files of the run do not go together.
@@ -55,6 +58,10 @@ pub struct Report {
     pub index: Index,
     /// In the order of `extract.json`.
     pub functions: Vec<FunctionReport>,
+    /// A test for each gap, by the gap's id, with the kill-check's verdict. Absent when
+    /// `molde propose` did not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposals: Option<Vec<Proposal>>,
 }
 
 /// What the numbers were measured with, and so what they are about.
@@ -227,6 +234,7 @@ impl Report {
             diff,
             gaps,
             calibration,
+            proposals,
             ..
         } = *inputs;
         let functions = extract
@@ -287,6 +295,7 @@ impl Report {
                 selected: functions.len(),
             },
             functions,
+            proposals: proposals.map(|p| p.proposals.clone()),
         })
     }
 
@@ -310,6 +319,11 @@ impl Report {
                 .then_with(|| f.path.cmp(&g.path))
         });
         ranked
+    }
+
+    /// The test proposed for a gap.
+    pub fn proposal(&self, gap: &Gap) -> Option<&Proposal> {
+        self.proposals.as_ref()?.iter().find(|p| p.gap == gap.id)
     }
 
     /// Every gap with its function: surprises first, then ambiguities, then isolated ones, and

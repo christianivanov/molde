@@ -31,8 +31,8 @@ pub use hardcode::{
     HardcodedLiteral, Hardcoding, MIN_HARDCODED_LITERALS, TargetRef, find_hardcoding,
 };
 pub use hidden::{
-    Binary, Expected, HiddenOutcome, LineOutcome, TestLine, assemble, expected, hidden_results,
-    lib_root, parse_test_output,
+    Binary, Expected, HiddenOutcome, LineOutcome, TestLine, assemble, crate_lib_name, expected,
+    hidden_results, lib_root, parse_test_output, with_test_file,
 };
 pub use literal::{LitValue, TestLiterals, visible_test_literals};
 pub use overfit::{

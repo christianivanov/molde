@@ -43,4 +43,5 @@ planted gap they differ:
 agree with the original of those that count, which ones overfit it, and its gaps, each with its class, the shape of its
 inputs and the rebuilds that differ. It is written from what is planted (`why`), not copied from molde's output. Every
 gap found must be in it, except in `stats` (`more_gaps`): `NaN`, the infinities and `-0.0` split its rebuilds in more
-ways than the planted ones. The `*_diff` tests in `crates/molde-cli/tests/rebuild.rs` check them.
+ways than the planted ones. Every gap listed must also get a proposed test that fails on all its rebuilds. The
+`*_diff` tests in `crates/molde-cli/tests/rebuild.rs` check them.

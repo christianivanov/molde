@@ -53,7 +53,7 @@ pub fn classify(options: &Options) -> anyhow::Result<()> {
     let targets = rebuild_targets(&report);
     let literals = visible_test_literals(&layout.blank())?;
 
-    crate::report::discard(&layout)?;
+    crate::propose::discard(&layout)?;
     let checks = layout.overfit();
     clear(&checks)?;
     let maker = if hidden.tests.is_empty() {
@@ -111,8 +111,9 @@ pub fn classify(options: &Options) -> anyhow::Result<()> {
     )
 }
 
-/// Makes the execution sandboxes the hidden tests run in: no network, no agent.
-enum Maker {
+/// Makes the execution sandboxes that the hidden tests and the proposed ones run in: no network,
+/// no agent.
+pub enum Maker {
     Docker {
         docker: Docker,
         image: SandboxImage,
@@ -122,7 +123,7 @@ enum Maker {
 }
 
 impl Maker {
-    fn new(backend: SandboxBackend, layout: &RunLayout) -> anyhow::Result<Self> {
+    pub fn new(backend: SandboxBackend, layout: &RunLayout) -> anyhow::Result<Self> {
         match backend {
             SandboxBackend::Docker => {
                 let docker = Docker::new();
@@ -150,7 +151,7 @@ impl Maker {
         }
     }
 
-    fn sandbox(&self, workspace: &Path) -> anyhow::Result<Sandbox> {
+    pub fn sandbox(&self, workspace: &Path) -> anyhow::Result<Sandbox> {
         let wall = TEST_TIMEOUT * 2;
         Ok(match self {
             Maker::Docker {

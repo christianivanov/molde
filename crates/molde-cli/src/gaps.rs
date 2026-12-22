@@ -74,7 +74,7 @@ pub fn diff_report(layout: &RunLayout) -> anyhow::Result<Option<DiffReport>> {
     Ok(Some(report))
 }
 
-fn evaluations(layout: &RunLayout) -> anyhow::Result<Vec<EvaluationRecord>> {
+pub fn evaluations(layout: &RunLayout) -> anyhow::Result<Vec<EvaluationRecord>> {
     let path = layout.evaluations();
     std::fs::read_to_string(&path)
         .with_context(|| format!("cannot read {}", path.display()))?

@@ -341,6 +341,12 @@ impl Compared {
         serde_json::from_str::<Value>(&text).unwrap()["functions"][0].clone()
     }
 
+    /// The proposals, after `molde classify`.
+    fn propose(&self) -> Vec<Value> {
+        ok(self.dir.path(), &["propose"]);
+        proposals(self.dir.path())
+    }
+
     /// The report's JSON and Markdown, after `molde classify`.
     fn report(&self) -> (Value, String) {
         let out = ok(self.dir.path(), &["report"]);
@@ -358,7 +364,9 @@ impl Compared {
     /// gaps with their classes. Every gap must be expected, unless the file says `more_gaps`.
     fn as_expected(&self) {
         self.classify();
+        let proposals = self.propose();
         let (report, _) = self.report();
+        assert_eq!(report["proposals"], serde_json::json!(proposals));
         let path = fixture(&self.fixture).join("expected.json");
         let expected: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         let expected = expected["functions"].as_array().unwrap();
@@ -388,6 +396,8 @@ impl Compared {
                         "kind": gap["kind"],
                         "shape": gap["shape"],
                         "divergent": divergent(gap),
+                        // What its test fails on.
+                        "kills": proposals.iter().find(|p| p["gap"] == gap["id"]).unwrap()["kills"],
                     })
                 })
                 .collect();
@@ -396,6 +406,8 @@ impl Compared {
                     ["kind", "shape", "divergent"]
                         .iter()
                         .all(|key| f[key] == gap[key])
+                        // Every planted gap gets a test, which kills all its rebuilds.
+                        && f["kills"] == gap["divergent"]
                 });
                 let at = at.unwrap_or_else(|| panic!("no {gap} in {found:#?}"));
                 found.remove(at);
@@ -424,6 +436,13 @@ impl Compared {
         gaps.sort();
         gaps
     }
+}
+
+/// The entries of `proposals.json`.
+fn proposals(dir: &Path) -> Vec<Value> {
+    let path = run_dir(dir).join("proposals/proposals.json");
+    let report: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    report["proposals"].as_array().unwrap().clone()
 }
 
 /// The rebuilds that do not do what the original does on a gap's input, in order.
@@ -582,9 +601,38 @@ fn buggy_diff() {
 
     buggy.as_expected();
 
+    // The proposed file, in a plain copy of the crate and of a rebuild: `cargo test` passes on
+    // the original, bug and all, and fails on the rebuild.
+    let run = run_dir(buggy.dir.path());
+    let file = run.join("proposals/molde_gaps.rs");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("// molde: surprise — confirm"), "{text}");
+    assert!(text.contains("assert!(!buggy::is_leap("), "{text}");
+    let passes = |krate: &Path| {
+        let copy = tempfile::tempdir().unwrap();
+        copy_dir(krate, copy.path());
+        fs::create_dir_all(copy.path().join("tests")).unwrap();
+        fs::copy(&file, copy.path().join("tests/molde_gaps.rs")).unwrap();
+        let out = Command::new("cargo")
+            .args(["test", "--test", "molde_gaps"])
+            .current_dir(copy.path())
+            // In a shared one, cargo takes a copy of the same package for another.
+            .env("CARGO_TARGET_DIR", copy.path().join("target"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(stdout.contains("running 1 test"), "{stdout}");
+        out.status.success()
+    };
+    assert!(passes(&fixture("buggy")));
+    assert!(!passes(&run.join("rebuilds/r00")));
+    // Nothing was written in the target crate.
+    assert!(!buggy.dir.path().join("tests/molde_gaps.rs").exists());
+
     // Comparing again discards what was made from the old comparison.
     ok(buggy.dir.path(), &["diff"]);
-    assert!(!run_dir(buggy.dir.path()).join("report.json").exists());
+    assert!(!run.join("report.json").exists());
+    assert!(!run.join("proposals").exists());
 }
 
 #[test]
@@ -615,6 +663,66 @@ fn dur_diff() {
     assert_eq!(dur.diverging, ["r01", "r02"]);
     assert_eq!(dur.gaps(), ["ambiguity: r01 r02"]);
     dur.as_expected();
+}
+
+#[test]
+fn proposals_that_do_not_compile_or_kill_the_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    // The crate names its integration tests itself, and `Pair` has no `PartialEq`.
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"two-things\"\nversion = \"0.1.0\"\nedition = \"2015\"\n\
+         autotests = false\n",
+    );
+    let code = |pair: &str, twice: &str| {
+        format!(
+            "#[derive(Debug)]\npub struct Pair {{\n    pub a: u8,\n    pub b: u8,\n}}\n\n\
+             pub fn pair(x: u8) -> Pair {{\n    {pair}\n}}\n\n\
+             pub fn twice(x: u8) -> u8 {{\n    {twice}\n}}\n"
+        )
+    };
+    let tests = "\n#[test]\nfn works() {\n    assert_eq!(pair(1).b, 1);\n    \
+                 assert_eq!(twice(2), 4);\n}\n";
+    let (pair, twice) = ("Pair { a: x, b: x }", "x.saturating_mul(2)");
+    write("src/lib.rs", &(code(pair, twice) + tests));
+    write("rebuilds/01-same/src/lib.rs", &code(pair, twice));
+    write(
+        "rebuilds/02-differs/src/lib.rs",
+        &code(
+            "Pair { a: x.min(9), b: x }",
+            "if x > 127 { std::process::abort() } x * 2",
+        ),
+    );
+    write(
+        "molde.toml",
+        "[rebuild]\nagents = [\"mock\"]\nhidden_ratio = 0.0\nobfuscate = \"off\"\n\n\
+         [sandbox]\nbackend = \"none\"\n",
+    );
+    ok(dir.path(), &["extract"]);
+    ok(dir.path(), &["rebuild", "-n", "2"]);
+    ok(dir.path(), &["diff"]);
+    let err = fails(dir.path(), &["propose"]);
+    assert!(err.contains("then `molde classify`"), "{err}");
+    ok(dir.path(), &["classify"]);
+    let out = ok(dir.path(), &["propose"]);
+    assert!(out.contains("accepted a test for 1 of 2 gaps"), "{out}");
+    let proposals = proposals(dir.path());
+    assert_eq!(proposals[0]["function"], "crate::pair");
+    assert_eq!(proposals[0]["verdict"], "rejected");
+    let reason = proposals[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("does not compile"), "{reason}");
+    // The rebuild's process dies, so its test has no result: it still fails there.
+    assert_eq!(proposals[1]["function"], "crate::twice");
+    assert_eq!(proposals[1]["kills"], serde_json::json!(["r01"]));
+    // The file is the one that was checked: edition 2015 needs the `extern crate`.
+    let file = run_dir(dir.path()).join("proposals/molde_gaps.rs");
+    let text = fs::read_to_string(file).unwrap();
+    assert!(text.starts_with("extern crate two_things;\n"), "{text}");
 }
 
 #[test]
