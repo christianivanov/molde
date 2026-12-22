@@ -10,6 +10,7 @@ mod calibrate;
 mod classify;
 mod diff;
 mod extract;
+mod gaps;
 mod harness;
 mod rebuild;
 mod runs;
@@ -70,7 +71,7 @@ enum Command {
         #[arg(long)]
         run: Option<String>,
     },
-    /// Classify the rebuilds and their divergences (so far: which rebuilds overfit)
+    /// Find the rebuilds that overfit, and cluster the divergences into classified gaps
     Classify {
         /// The run to classify, such as 2026-12-13T01-50-00Z (default: the latest)
         #[arg(long)]

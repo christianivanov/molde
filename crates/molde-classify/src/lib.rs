@@ -1,22 +1,32 @@
 //! Clusters divergences into gaps and classifies them: surprise, ambiguity, isolated, overfit (SPEC.md §5.5).
 //!
-//! So far, overfit detection (T4.1). A successful rebuild overfits a target function when it
+//! First, overfit detection. A successful rebuild overfits a target function when it
 //! fails a hidden test of that function ([`assemble`] and [`hidden_results`]), or when its source
 //! compares the function's inputs against literals of the visible tests ([`find_hardcoding`]).
 //! [`OverfitReport`] holds both per rebuild, and which targets they make overfit: those leave the
 //! tightness index.
 //!
+//! Then the gaps: [`classify`] takes what every rebuild does on each divergent input, decides
+//! whether it is a surprise, an ambiguity or isolated ([`GapKind`]), and clusters the inputs
+//! into [`Gap`]s.
+//!
 //! The hidden tests run in an offline execution sandbox, never in a rebuild sandbox: no agent
 //! ever shares a workspace with them (ADR-003).
 
+mod gaps;
 mod hardcode;
 mod hidden;
 mod literal;
 mod overfit;
+mod shape;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub use gaps::{
+    Behavior, Function, FunctionGaps, GAPS_SCHEMA_VERSION, Gap, GapKind, GapsReport, SetAside,
+    classify,
+};
 pub use hardcode::{
     HardcodedLiteral, Hardcoding, MIN_HARDCODED_LITERALS, TargetRef, find_hardcoding,
 };
@@ -29,6 +39,7 @@ pub use overfit::{
     HiddenCheck, HiddenResult, OVERFIT_SCHEMA_VERSION, OverfitReport, RebuildOverfit,
     rebuild_targets, tested_functions,
 };
+pub use shape::{Feature, features};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClassifyError {

@@ -13,10 +13,16 @@ use std::time::Duration;
 use molde_sandbox::{ExecOutput, ExecStatus, Sandbox};
 
 use crate::DiffError;
-use crate::result::{Divergence, DivergenceLine, End, Observation, PairRun, Side, SummaryLine};
+use crate::codegen::ORIG;
+use crate::result::{
+    Divergence, DivergenceLine, End, EvaluationLine, Observation, Outcome, PairRun, Side,
+    SummaryLine,
+};
 
 /// Where the harness notes the call it is about to make, in its directory.
 pub const PROGRESS_FILE: &str = "molde-progress.txt";
+/// Where the harness reads the inputs to evaluate, in its directory.
+const INPUTS_FILE: &str = "molde-inputs.txt";
 /// The longest the harness may take to build: every crate and proptest, from scratch.
 pub const BUILD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Time allowed to a pair on top of its calls' deadlines: startup and Cargo's checks.
@@ -170,6 +176,143 @@ pub fn run_pair(sandbox: &mut Sandbox, args: PairArgs<'_>) -> Result<PairRun, Di
     Ok(died(&out, &progress, divergences))
 }
 
+/// The longest evaluating `inputs` inputs on `sides` sides may take: every call at its deadline.
+pub fn evaluation_limit(inputs: usize, sides: usize, timeout_ms: u64) -> Duration {
+    let calls = u64::try_from(inputs.saturating_mul(sides)).unwrap_or(u64::MAX);
+    PAIR_OVERHEAD + Duration::from_millis(timeout_ms.saturating_mul(calls))
+}
+
+/// What every side did on an input: the original, then the rebuilds. Some are missing when there
+/// is an error.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Evaluation {
+    pub outcomes: Vec<Outcome>,
+    pub error: Option<String>,
+}
+
+/// What the original and every rebuild do on each of `inputs` (the `replay` of some
+/// [`Divergence`]s), after [`build`].
+///
+/// A process evaluates one input after another until a call kills it or does not return. After
+/// a crash, that is the side's outcome and the input runs again without it; after a hang, the
+/// next input starts in a new process, away from the thread left behind.
+pub fn evaluate(
+    sandbox: &mut Sandbox,
+    target: usize,
+    rebuilds: &[String],
+    timeout_ms: u64,
+    inputs: &[&str],
+) -> Result<Vec<Evaluation>, DiffError> {
+    let sides: Vec<&str> = std::iter::once(ORIG)
+        .chain(rebuilds.iter().map(String::as_str))
+        .collect();
+    let (target, timeout) = (target.to_string(), timeout_ms.to_string());
+    let mut done: Vec<Evaluation> = Vec::new();
+    // The sides that crashed on the input being evaluated, with their stderr.
+    let mut crashed: Vec<(String, String)> = Vec::new();
+    if !inputs.is_empty() {
+        // One per line, and an empty line for the input of a function without arguments.
+        sandbox.write_file(INPUTS_FILE, (inputs.join("\n") + "\n").as_bytes())?;
+    }
+    while done.len() < inputs.len() {
+        let first = done.len().to_string();
+        let skip: Vec<&str> = crashed.iter().map(|(side, _)| side.as_str()).collect();
+        let skip = skip.join(",");
+        let argv = [
+            "cargo",
+            "run",
+            "--quiet",
+            CAP_LINTS[0],
+            CAP_LINTS[1],
+            "--",
+            "evaluate",
+            &target,
+            &timeout,
+            PROGRESS_FILE,
+            INPUTS_FILE,
+            &first,
+            &skip,
+        ];
+        let limit = evaluation_limit(inputs.len() - done.len(), sides.len(), timeout_ms);
+        let out = sandbox.exec(&argv, None, limit)?;
+        let before = done.len();
+        let partial = read_evaluations(&out, &sides, &mut crashed, &mut done);
+        if done.len() > before && out.success() {
+            // It ended after all the inputs, or after one where a call hung.
+            continue;
+        }
+        // It died during the next input.
+        let error = if matches!(out.status, ExecStatus::Exited(_)) {
+            let progress = sandbox
+                .read_file(PROGRESS_FILE, 1 << 20)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
+            let side = progress.lines().next().unwrap_or("");
+            let stderr = tail(&out.stderr.text(), 5);
+            if sides.contains(&side) && crashed.iter().all(|(s, _)| s != side) {
+                crashed.push((side.to_owned(), stderr));
+                continue;
+            }
+            format!("the harness ended without a result: {stderr}")
+        } else {
+            "the evaluation ran past its time limit".to_owned()
+        };
+        done.push(Evaluation {
+            outcomes: with_crashes(&sides, partial, &crashed),
+            error: Some(error),
+        });
+        crashed.clear();
+    }
+    Ok(done)
+}
+
+/// Adds to `done` the inputs that the harness finished, the first of them with the sides that
+/// had `crashed` on it. Returns the outcomes of the input it was at, if it did not finish it.
+fn read_evaluations(
+    out: &ExecOutput,
+    sides: &[&str],
+    crashed: &mut Vec<(String, String)>,
+    done: &mut Vec<Evaluation>,
+) -> Vec<Outcome> {
+    let mut outcomes = Vec::new();
+    // The code under test may print too: only lines about the input that is due count.
+    for line in out.stdout.text().lines().map(str::trim) {
+        let Ok(line) = serde_json::from_str::<EvaluationLine>(line) else {
+            continue;
+        };
+        if line.input != done.len() {
+            continue;
+        }
+        if let Some(outcome) = line.outcome {
+            outcomes.push(outcome);
+        } else if line.end.is_some() {
+            done.push(Evaluation {
+                outcomes: with_crashes(sides, std::mem::take(&mut outcomes), crashed),
+                error: line.reason,
+            });
+            crashed.clear();
+        }
+    }
+    outcomes
+}
+
+/// `outcomes` and the crashes, in the order of `sides`. Crashes are one more group: they did the
+/// same thing.
+fn with_crashes(
+    sides: &[&str],
+    mut outcomes: Vec<Outcome>,
+    crashed: &[(String, String)],
+) -> Vec<Outcome> {
+    let group = outcomes.iter().map(|o| o.group + 1).max().unwrap_or(0);
+    outcomes.extend(crashed.iter().map(|(side, stderr)| Outcome {
+        side: side.clone(),
+        did: Observation::Crash(stderr.clone()),
+        group,
+    }));
+    outcomes.sort_by_key(|o| sides.iter().position(|s| *s == o.side));
+    outcomes
+}
+
 /// The divergences the harness printed, and its summary if it got that far.
 fn read_output(out: &ExecOutput) -> (Vec<Divergence>, Option<SummaryLine>) {
     let mut divergences = Vec::new();
@@ -193,12 +336,13 @@ struct Progress<'a> {
     hung: u32,
     input: &'a str,
     input_json: &'a str,
+    replay: &'a str,
     /// Before the rebuild's call: what the original did, as JSON.
     original: &'a str,
 }
 
 fn progress(text: &str) -> Option<Progress<'_>> {
-    let mut lines = text.splitn(5, '\n');
+    let mut lines = text.splitn(6, '\n');
     let side = match lines.next()? {
         "orig" => Side::Orig,
         "rebuild" => Side::Rebuild,
@@ -211,6 +355,7 @@ fn progress(text: &str) -> Option<Progress<'_>> {
         hung: hung.parse().ok()?,
         input: lines.next()?,
         input_json: lines.next()?,
+        replay: lines.next()?,
         original: lines.next().unwrap_or(""),
     })
 }
@@ -234,6 +379,7 @@ fn died(out: &ExecOutput, progress_text: &str, mut divergences: Vec<Divergence>)
                     input: call.input.to_owned(),
                     input_json: serde_json::from_str(call.input_json)
                         .unwrap_or(serde_json::Value::Null),
+                    replay: call.replay.to_owned(),
                     original: serde_json::from_str(call.original)
                         .unwrap_or(Observation::Panic(None)),
                     rebuilt: Observation::Crash(stderr.clone()),
@@ -319,6 +465,42 @@ error: could not compile `mutant` (lib) due to 2 previous errors
     }
 
     #[test]
+    fn crashes_join_the_evaluation_as_a_group() {
+        let out = output(
+            ExecStatus::Exited(134),
+            "{\"input\":3,\"outcome\":{\"side\":\"orig\",\"did\":{\"value\":\"1\"},\"group\":0}}\nnoise\n\
+             {\"input\":3,\"outcome\":{\"side\":\"r02\",\"did\":{\"value\":\"2\"},\"group\":1}}\n\
+             {\"input\":3,\"end\":\"completed\"}\n\
+             {\"input\":4,\"end\":\"aborted\",\"reason\":\"no\"}\n\
+             {\"input\":5,\"outcome\":{\"side\":\"orig\",\"did\":{\"value\":\"1\"},\"group\":0}}\n",
+            "",
+        );
+        let mut done = vec![Evaluation::default(); 3];
+        let mut crashed = vec![
+            ("r01".to_owned(), "SIGABRT".to_owned()),
+            ("r00".to_owned(), "SIGSEGV".to_owned()),
+        ];
+        let sides = ["orig", "r00", "r01", "r02"];
+        let partial = read_evaluations(&out, &sides, &mut crashed, &mut done);
+        assert_eq!(done.len(), 5);
+        assert!(crashed.is_empty());
+        let short: Vec<(&str, usize)> = done[3]
+            .outcomes
+            .iter()
+            .map(|o| (o.side.as_str(), o.group))
+            .collect();
+        assert_eq!(short, [("orig", 0), ("r00", 2), ("r01", 2), ("r02", 1)]);
+        assert_eq!(
+            done[3].outcomes[1].did,
+            Observation::Crash("SIGSEGV".into())
+        );
+        assert_eq!(done[3].error, None);
+        assert_eq!(done[4].error.as_deref(), Some("no"));
+        // It died on the sixth input, after the original's call.
+        assert_eq!(partial.len(), 1);
+    }
+
+    #[test]
     fn a_dead_harness_is_a_crash_on_the_call_it_was_making() {
         let found = r#"{"divergence":{"input":"(5,)","input_json":[5],"original":{"value":"5"},"rebuilt":{"value":"6"},"shrunk":true}}"#;
         let out = output(
@@ -333,7 +515,7 @@ error: could not compile `mutant` (lib) due to 2 previous errors
         // The rebuild's call killed it: one more divergence, unshrunk.
         let run = died(
             &out,
-            "rebuild\n17 1\n(\"x\",)\n[\"x\"]\n{\"value\":\"1\"}",
+            "rebuild\n17 1\n(\"x\",)\n[\"x\"]\n1 120\n{\"value\":\"1\"}",
             divergences.clone(),
         );
         assert_eq!((run.cases, run.hung), (17, 1));
@@ -341,6 +523,7 @@ error: could not compile `mutant` (lib) due to 2 previous errors
         let last = &run.divergences[1];
         assert_eq!(last.input, "(\"x\",)");
         assert_eq!(last.input_json, serde_json::json!(["x"]));
+        assert_eq!(last.replay, "1 120");
         assert_eq!(last.original, Observation::Value("1".into()));
         assert!(matches!(&last.rebuilt, Observation::Crash(d) if d.contains("stack overflow")));
         assert!(!last.shrunk);
@@ -350,7 +533,7 @@ error: could not compile `mutant` (lib) due to 2 previous errors
         ));
 
         // The original's call killed it: the pair ends, with what it had found.
-        let run = died(&out, "orig\n3 0\n(1,)\n[1]\n", divergences.clone());
+        let run = died(&out, "orig\n3 0\n(1,)\n[1]\n1\n", divergences.clone());
         assert_eq!(run.divergences, divergences);
         assert!(matches!(
             run.end,
@@ -366,7 +549,7 @@ error: could not compile `mutant` (lib) due to 2 previous errors
         ));
         let late = output(ExecStatus::TimedOut, "", "");
         assert_eq!(
-            died(&late, "orig\n0 0\n()\nnull\n", Vec::new()).end,
+            died(&late, "orig\n0 0\n()\nnull\n\n", Vec::new()).end,
             End::Aborted {
                 reason: "the pair ran past its time limit".into()
             }

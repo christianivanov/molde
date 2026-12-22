@@ -7,6 +7,13 @@
 //! molde-harness <target index> <rebuild> <cases> <seed> <timeout ms> <progress file>
 //! ```
 //!
+//! or evaluates inputs found by such runs on the original and every rebuild
+//! ([`Run::evaluate`]):
+//!
+//! ```text
+//! molde-harness evaluate <target index> <timeout ms> <progress file> <inputs file> <first> [<skipped>]
+//! ```
+//!
 //! Each case calls the original and the rebuild on the same generated input, each in a thread
 //! of its own with a deadline, and compares what they did: returned a value (rendered by
 //! [`Observe`]), panicked, or did not finish in time. When they differ, proptest shrinks the
@@ -20,6 +27,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{Debug, Write as _};
+use std::hash::Hash;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
@@ -754,6 +762,234 @@ json_tuple!(A B C D E F G H I J);
 json_tuple!(A B C D E F G H I J K);
 json_tuple!(A B C D E F G H I J K L);
 
+/// The words of a saved input ([`Replay`]).
+pub type Words<'a> = std::str::SplitAsciiWhitespace<'a>;
+
+/// Saves a generated input as text and reads the same value back, to call other rebuilds on it
+/// later. [`Json`] is for people and loses some values (a NaN's sign, `Some(None)`); this loses
+/// none. Words separated by spaces, on one line: integers in decimal, floats as their bits,
+/// characters as their code points, a length before the items of anything that has one.
+pub trait Replay: Sized {
+    fn save(&self, out: &mut String);
+    fn load(words: &mut Words<'_>) -> Option<Self>;
+}
+
+/// The saved form of an input.
+pub fn save<T: Replay>(value: &T) -> String {
+    let mut out = String::new();
+    value.save(&mut out);
+    out.truncate(out.trim_end().len());
+    out
+}
+
+/// The input that `text` saves, or `None` if it is not the saved form of a `T`.
+pub fn load<T: Replay>(text: &str) -> Option<T> {
+    let mut words = text.split_ascii_whitespace();
+    let value = T::load(&mut words)?;
+    words.next().is_none().then_some(value)
+}
+
+/// Saves a length or the index of an enum variant.
+pub fn save_index(n: usize, out: &mut String) {
+    let _ = write!(out, "{n} ");
+}
+
+/// Reads what [`save_index`] wrote.
+pub fn load_index(words: &mut Words<'_>) -> Option<usize> {
+    words.next()?.parse().ok()
+}
+
+macro_rules! replay_by_text {
+    ($($t:ty),*) => {$(
+        impl Replay for $t {
+            fn save(&self, out: &mut String) {
+                let _ = write!(out, "{self} ");
+            }
+            fn load(words: &mut Words<'_>) -> Option<Self> {
+                words.next()?.parse().ok()
+            }
+        }
+    )*};
+}
+
+replay_by_text!(
+    bool, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
+);
+
+macro_rules! replay_by_bits {
+    ($($t:ty),*) => {$(
+        impl Replay for $t {
+            fn save(&self, out: &mut String) {
+                let _ = write!(out, "{} ", self.to_bits());
+            }
+            fn load(words: &mut Words<'_>) -> Option<Self> {
+                Some(<$t>::from_bits(words.next()?.parse().ok()?))
+            }
+        }
+    )*};
+}
+
+replay_by_bits!(f32, f64);
+
+impl Replay for char {
+    fn save(&self, out: &mut String) {
+        u32::from(*self).save(out);
+    }
+    fn load(words: &mut Words<'_>) -> Option<Self> {
+        char::from_u32(u32::load(words)?)
+    }
+}
+
+impl Replay for () {
+    fn save(&self, _: &mut String) {}
+    fn load(_: &mut Words<'_>) -> Option<Self> {
+        Some(())
+    }
+}
+
+impl Replay for String {
+    fn save(&self, out: &mut String) {
+        save_index(self.chars().count(), out);
+        self.chars().for_each(|c| c.save(out));
+    }
+    fn load(words: &mut Words<'_>) -> Option<Self> {
+        (0..load_index(words)?).map(|_| char::load(words)).collect()
+    }
+}
+
+impl<T: Replay> Replay for Vec<T> {
+    fn save(&self, out: &mut String) {
+        save_index(self.len(), out);
+        self.iter().for_each(|v| v.save(out));
+    }
+    fn load(words: &mut Words<'_>) -> Option<Self> {
+        (0..load_index(words)?).map(|_| T::load(words)).collect()
+    }
+}
+
+impl<T: Replay, const N: usize> Replay for [T; N] {
+    fn save(&self, out: &mut String) {
+        self.iter().for_each(|v| v.save(out));
+    }
+    fn load(words: &mut Words<'_>) -> Option<Self> {
+        let items: Option<Vec<T>> = (0..N).map(|_| T::load(words)).collect();
+        items?.try_into().ok()
+    }
+}
+
+impl<T: Replay> Replay for Option<T> {
+    fn save(&self, out: &mut String) {
+        save_index(usize::from(self.is_some()), out);
+        if let Some(v) = self {
+            v.save(out);
+        }
+    }
+    fn load(words: &mut Words<'_>) -> Option<Self> {
+        match load_index(words)? {
+            0 => Some(None),
+            1 => Some(Some(T::load(words)?)),
+            _ => None,
+        }
+    }
+}
+
+impl<T: Replay, E: Replay> Replay for Result<T, E> {
+    fn save(&self, out: &mut String) {
+        save_index(usize::from(self.is_ok()), out);
+        match self {
+            Ok(v) => v.save(out),
+            Err(e) => e.save(out),
+        }
+    }
+    fn load(words: &mut Words<'_>) -> Option<Self> {
+        match load_index(words)? {
+            0 => Some(Err(E::load(words)?)),
+            1 => Some(Ok(T::load(words)?)),
+            _ => None,
+        }
+    }
+}
+
+/// Saves the items of a collection without an order, sorted by their text, so that equal
+/// collections are saved alike.
+fn save_sorted(mut items: Vec<String>, out: &mut String) {
+    items.sort();
+    save_index(items.len(), out);
+    items.iter().for_each(|item| out.push_str(item));
+}
+
+fn saved<T: Replay>(value: &T) -> String {
+    let mut out = String::new();
+    value.save(&mut out);
+    out
+}
+
+macro_rules! replay_map {
+    ($($map:ident: $($bound:ident)+;)*) => {$(
+        impl<K: Replay $(+ $bound)+, V: Replay> Replay for $map<K, V> {
+            fn save(&self, out: &mut String) {
+                let entries = self.iter().map(|(k, v)| saved(k) + &saved(v)).collect();
+                save_sorted(entries, out);
+            }
+            fn load(words: &mut Words<'_>) -> Option<Self> {
+                (0..load_index(words)?)
+                    .map(|_| Some((K::load(words)?, V::load(words)?)))
+                    .collect()
+            }
+        }
+    )*};
+}
+
+macro_rules! replay_set {
+    ($($set:ident: $($bound:ident)+;)*) => {$(
+        impl<T: Replay $(+ $bound)+> Replay for $set<T> {
+            fn save(&self, out: &mut String) {
+                save_sorted(self.iter().map(saved).collect(), out);
+            }
+            fn load(words: &mut Words<'_>) -> Option<Self> {
+                (0..load_index(words)?).map(|_| T::load(words)).collect()
+            }
+        }
+    )*};
+}
+
+replay_map! {
+    HashMap: Hash Eq;
+    BTreeMap: Ord;
+}
+replay_set! {
+    HashSet: Hash Eq;
+    BTreeSet: Ord;
+}
+
+macro_rules! replay_tuple {
+    ($($name:ident)+) => {
+        impl<$($name: Replay),+> Replay for ($($name,)+) {
+            #[allow(non_snake_case)]
+            fn save(&self, out: &mut String) {
+                let ($($name,)+) = self;
+                $($name.save(out);)+
+            }
+            fn load(words: &mut Words<'_>) -> Option<Self> {
+                Some(($($name::load(words)?,)+))
+            }
+        }
+    };
+}
+
+replay_tuple!(A);
+replay_tuple!(A B);
+replay_tuple!(A B C);
+replay_tuple!(A B C D);
+replay_tuple!(A B C D E);
+replay_tuple!(A B C D E F);
+replay_tuple!(A B C D E F G);
+replay_tuple!(A B C D E F G H);
+replay_tuple!(A B C D E F G H I);
+replay_tuple!(A B C D E F G H I J);
+replay_tuple!(A B C D E F G H I J K);
+replay_tuple!(A B C D E F G H I J K L);
+
 /// How a struct or an enum variant holds its fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
@@ -1038,8 +1274,22 @@ integers! {
     int_i128: i128, -1000; int_isize: isize, -1000;
 }
 
+/// One side of a target: what the original or a rebuild does with an input.
+pub type Call<'a, In> = Box<dyn Fn(&In) -> Obs + 'a>;
+
+/// The inputs to evaluate, instead of comparing a pair.
+pub struct Evaluate {
+    /// The inputs, as [`Replay`] saves them.
+    pub inputs: Vec<String>,
+    /// The index of the first one to run.
+    pub first: usize,
+    /// Sides left out on the first one: their calls killed the process before.
+    pub skip: Vec<String>,
+}
+
 /// One pair's settings, from the command line.
 pub struct Run {
+    pub evaluate: Option<Evaluate>,
     pub cases: u32,
     pub seed: u64,
     pub timeout: Duration,
@@ -1049,13 +1299,14 @@ pub struct Run {
     /// Cases run so far, shrinking steps left out.
     ran: Cell<u32>,
     hung: Cell<u32>,
-    /// The divergence lines printed so far.
+    /// The lines printed so far, but the summary.
     found: RefCell<Vec<String>>,
 }
 
 impl Run {
     pub fn new(cases: u32, seed: u64, timeout: Duration, progress: PathBuf) -> Self {
         Self {
+            evaluate: None,
             cases,
             seed,
             timeout,
@@ -1098,40 +1349,126 @@ impl Run {
         }
     }
 
-    /// The divergence lines printed so far.
+    /// The lines printed so far, but the summary: the divergences, or an evaluation.
     pub fn divergences(&self) -> Vec<String> {
         self.found.borrow().clone()
     }
 
     /// Notes the call about to be made, for molde to read if the process dies during it: the
-    /// side, the counts so far, the input (`Debug`, then JSON) and, before the rebuild's call,
-    /// what the original did.
-    fn mark(&self, side: &str, shown: &str, json: &str, original: Option<&Obs>) {
+    /// side, the counts so far, the input (`Debug`, JSON, then saved) and, before the rebuild's
+    /// call, what the original did.
+    fn mark<V: Debug + Json + Replay>(&self, side: &str, input: &V, original: Option<&Obs>) {
         let original = original.map(Obs::json).unwrap_or_default();
         let _ = std::fs::write(
             &self.progress,
             format!(
-                "{side}\n{} {}\n{shown}\n{json}\n{original}",
+                "{side}\n{} {}\n{input:?}\n{}\n{}\n{original}",
                 self.ran.get(),
-                self.hung.get()
+                self.hung.get(),
+                to_json(input),
+                save(input)
             ),
         );
     }
 
     /// Calls both sides on `input`.
-    fn both<V: Debug + Json>(
+    fn both<V: Debug + Json + Replay>(
         &self,
         input: &V,
         orig: &impl Fn(&V) -> Obs,
         rebuild: &impl Fn(&V) -> Obs,
     ) -> (Obs, Obs) {
-        let shown = format!("{input:?}");
-        let json = to_json(input);
-        self.mark("orig", &shown, &json, None);
+        self.mark("orig", input, None);
         let o = orig(input);
-        self.mark("rebuild", &shown, &json, Some(&o));
+        self.mark("rebuild", input, Some(&o));
         let r = rebuild(input);
         (o, r)
+    }
+
+    /// Runs a target as the command line asks: `rebuild` against the original (the first of
+    /// `sides`) on inputs from `strategy`, or every side on the inputs to evaluate. The
+    /// summary line, or `None` after an evaluation or if no side is called `rebuild`.
+    pub fn target<S>(
+        &self,
+        rebuild: &str,
+        strategy: S,
+        sides: &[(&str, Call<'_, S::Value>)],
+        norm: Norm,
+    ) -> Option<String>
+    where
+        S: Strategy,
+        S::Value: Debug + Json + Replay,
+    {
+        if let Some(what) = &self.evaluate {
+            self.evaluate(what, sides, &norm);
+            return None;
+        }
+        let ((_, orig), rebuilds) = sides.split_first()?;
+        let (_, rebuild) = rebuilds.iter().find(|(name, _)| *name == rebuild)?;
+        Some(self.pair(strategy, orig, rebuild, norm))
+    }
+
+    /// Evaluates the inputs of `what`, in order, and prints a line for each call and one at the
+    /// end of each input. Stops after an input where a call did not return: it left a thread
+    /// behind, so molde goes on with the next input in another process.
+    fn evaluate<V: Debug + Json + Replay>(
+        &self,
+        what: &Evaluate,
+        sides: &[(&str, Call<'_, V>)],
+        norm: &Norm,
+    ) {
+        for (index, input) in what.inputs.iter().enumerate().skip(what.first) {
+            let end = match load::<V>(input) {
+                Some(input) => {
+                    let skip: &[String] = if index == what.first { &what.skip } else { &[] };
+                    self.evaluate_one(index, &input, skip, sides, norm);
+                    "\"end\":\"completed\""
+                }
+                None => "\"end\":\"aborted\",\"reason\":\"the saved input does not load\"",
+            };
+            self.print(format!("{{\"input\":{index},{end}}}"));
+            if self.hung.get() > 0 {
+                break;
+            }
+        }
+    }
+
+    /// Calls every side on `input` and prints what each did, with the number of its group:
+    /// sides in the same group agree under `norm`. A side joins the first group whose first
+    /// member it agrees with; the original comes first, so its group is 0 (a tolerance is not
+    /// transitive, and agreeing with the original is what counts most).
+    fn evaluate_one<V: Debug + Json + Replay>(
+        &self,
+        index: usize,
+        input: &V,
+        skip: &[String],
+        sides: &[(&str, Call<'_, V>)],
+        norm: &Norm,
+    ) {
+        let mut groups: Vec<Obs> = Vec::new();
+        for (side, call) in sides {
+            if skip.iter().any(|s| s == side) {
+                continue;
+            }
+            self.mark(side, input, None);
+            let did = call(input);
+            let shown = did.json();
+            let group = groups.iter().position(|first| first.agrees(&did, norm));
+            let group = group.unwrap_or_else(|| {
+                groups.push(did);
+                groups.len() - 1
+            });
+            self.print(format!(
+                "{{\"input\":{index},\"outcome\":{{\"side\":{},\"did\":{shown},\"group\":{group}}}}}",
+                json_string(side)
+            ));
+        }
+    }
+
+    /// Prints a line at once, so that it outlives a crash later on.
+    fn print(&self, line: String) {
+        println!("{line}");
+        self.found.borrow_mut().push(line);
     }
 
     /// The generator of search `round`: the pair's seed and the round, spread over the 32
@@ -1167,7 +1504,7 @@ impl Run {
     ) -> String
     where
         S: Strategy,
-        S::Value: Debug + Json,
+        S::Value: Debug + Json + Replay,
     {
         let mut left = self.cases;
         let mut seen: HashSet<String> = HashSet::new();
@@ -1183,7 +1520,7 @@ impl Run {
             let mut runner = TestRunner::new_with_rng(config, self.rng(round));
             let cases = Cell::new(0u32);
             let failed = Cell::new(false);
-            let unshrinkable: RefCell<Option<(String, String, Obs, Obs)>> = RefCell::new(None);
+            let unshrinkable: RefCell<Option<(S::Value, Obs, Obs)>> = RefCell::new(None);
             let hung_out = Cell::new(false);
             let result = runner.run(&strategy, |input| {
                 // Shrinking a timeout, or going on after too many hung calls: let it end.
@@ -1207,8 +1544,7 @@ impl Run {
                 if !failed.get() {
                     failed.set(true);
                     if timed_out {
-                        *unshrinkable.borrow_mut() =
-                            Some((format!("{input:?}"), to_json(&input), o, r));
+                        *unshrinkable.borrow_mut() = Some((input, o, r));
                     }
                 }
                 Err(TestCaseError::fail("diverged"))
@@ -1236,25 +1572,26 @@ impl Run {
             };
             let unshrunk = unshrinkable.into_inner();
             let timed_out = unshrunk.is_some();
-            let (shown, json, o, r, shrunk) = match unshrunk {
-                Some((shown, json, o, r)) => (shown, json, o, r, false),
+            let (minimal, o, r, shrunk) = match unshrunk {
+                Some((input, o, r)) => (input, o, r, false),
                 None => {
                     let (o, r) = self.both(&minimal, &orig, &rebuild);
-                    (format!("{minimal:?}"), to_json(&minimal), o, r, true)
+                    (minimal, o, r, true)
                 }
             };
+            let shown = format!("{minimal:?}");
             // A minimal input that agrees when run again is nondeterminism, for calibration.
             if !o.agrees(&r, &norm) && seen.insert(shown.clone()) {
                 let line = format!(
-                    "{{\"divergence\":{{\"input\":{},\"input_json\":{json},\"original\":{},\
-                     \"rebuilt\":{},\"shrunk\":{shrunk}}}}}",
+                    "{{\"divergence\":{{\"input\":{},\"input_json\":{},\"replay\":\"{}\",\
+                     \"original\":{},\"rebuilt\":{},\"shrunk\":{shrunk}}}}}",
                     json_string(&shown),
+                    to_json(&minimal),
+                    save(&minimal),
                     o.json(),
                     r.json()
                 );
-                // Printed now, so that it outlives a crash later in the pair.
-                println!("{line}");
-                self.found.borrow_mut().push(line);
+                self.print(line);
             }
             // Each further hang would leave another thread behind.
             if timed_out {
@@ -1284,6 +1621,9 @@ pub type Target = fn(&str, &Run) -> Option<String>;
 /// The harness's `main`.
 pub fn main(targets: &[Target]) {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "evaluate") {
+        return evaluate_main(targets, &args[1..]);
+    }
     let usage = "usage: molde-harness <target> <rebuild> <cases> <seed> <timeout ms> <progress> \
                  [<max divergences>]";
     let (args, max) = match args.as_slice() {
@@ -1325,4 +1665,46 @@ pub fn main(targets: &[Target]) {
             std::process::exit(2);
         }
     }
+}
+
+/// `molde-harness evaluate ...`: inputs on every side of a target.
+fn evaluate_main(targets: &[Target], args: &[String]) {
+    let (args, skip) = match args {
+        [rest @ .., skip] if rest.len() == 5 => {
+            (rest, skip.split(',').map(str::to_owned).collect())
+        }
+        rest => (rest, Vec::new()),
+    };
+    let parsed = match args {
+        [target, timeout, progress, inputs, first] => target
+            .parse::<usize>()
+            .ok()
+            .and_then(|t| targets.get(t))
+            .zip(timeout.parse::<u64>().ok())
+            .zip(std::fs::read_to_string(inputs).ok())
+            .zip(first.parse::<usize>().ok())
+            .map(|(((entry, timeout), inputs), first)| (entry, timeout, progress, inputs, first)),
+        _ => None,
+    };
+    let Some((entry, timeout, progress, inputs, first)) = parsed else {
+        eprintln!(
+            "usage: molde-harness evaluate <target> <timeout ms> <progress> <inputs file> \
+             <first> [<skipped sides>]"
+        );
+        std::process::exit(2);
+    };
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut run = Run::new(
+        0,
+        0,
+        Duration::from_millis(timeout),
+        PathBuf::from(progress),
+    );
+    run.evaluate = Some(Evaluate {
+        inputs: inputs.lines().map(str::to_owned).collect(),
+        first,
+        skip,
+    });
+    let _ = std::fs::write(&run.progress, "");
+    let _ = entry("", &run);
 }

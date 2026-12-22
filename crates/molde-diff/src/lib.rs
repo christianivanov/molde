@@ -8,6 +8,7 @@
 //! - [`build`] and [`run_pair`] run it in the execution sandbox, one (function, rebuild) pair
 //!   per process, and read what it found: the minimal inputs on which the rebuild does not do
 //!   what the original does.
+//! - [`evaluate`] then runs the original and every rebuild on each of those inputs.
 //!
 //! Each call runs in a thread of its own with a deadline: a call returns a value, panics, or
 //! times out, and the two sides agree when they did the same thing (equal values, compared as
@@ -35,12 +36,12 @@ pub use codegen::{
     Sizes, copy_crate, generate, main_rs, mutant_id, owned, strategy, unsupported,
 };
 pub use result::{
-    DIFF_SCHEMA_VERSION, DiffReport, Divergence, DivergenceRecord, End, Observation, PairResult,
-    PairRun, Side, TargetDiff,
+    DIFF_SCHEMA_VERSION, DiffReport, Divergence, DivergenceRecord, End, EvaluationRecord,
+    Observation, Outcome, PairResult, PairRun, Side, TargetDiff,
 };
 pub use run::{
-    BUILD_TIMEOUT, ErrorAt, PROGRESS_FILE, PairArgs, build, build_locating, fetch_dependencies,
-    pair_limit, pair_seed, run_pair,
+    BUILD_TIMEOUT, ErrorAt, Evaluation, PROGRESS_FILE, PairArgs, build, build_locating, evaluate,
+    evaluation_limit, fetch_dependencies, pair_limit, pair_seed, run_pair,
 };
 pub use types::MAX_DEPTH;
 

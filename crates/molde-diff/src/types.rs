@@ -9,7 +9,8 @@
 //!
 //! Results are compared as canonical text, so the crate's types get [`Observe`] on both sides,
 //! written with the original names: an obfuscated rebuild renders its values as the original
-//! does. Mirrors get `Observe` (also their `Debug`, for the input's text) and `Json`.
+//! does. Mirrors get `Observe` (also their `Debug`, for the input's text), `Json`, and `Replay`,
+//! which saves an input to evaluate it again.
 //!
 //! [`Observe`]: ../../harness/support.rs
 //!
@@ -375,7 +376,7 @@ impl<'a> Types<'a> {
         let _ = writeln!(
             out,
             "// The crate's types: mirrors, strategies, conversions and observers.\n\
-             use support::{{Json, Observe, Style}};\n"
+             use support::{{Json, Observe, Replay, Style}};\n"
         );
         for (id, def) in self.defs.iter().enumerate() {
             let Some(shape) = &def.shape else { continue };
@@ -387,7 +388,7 @@ impl<'a> Types<'a> {
         out
     }
 
-    /// The mirror of `def`, its `Debug`, `Observe` and `Json`, and its strategy.
+    /// The mirror of `def`, its `Debug`, `Observe`, `Json` and `Replay`, and its strategy.
     fn mirror_items(&self, id: usize, def: &UserType, shape: &Shape, sizes: Sizes) -> String {
         let name = format!("U{id}");
         let mut out = format!("// {}\n#[derive(Clone)]\n", def.path);
@@ -449,6 +450,7 @@ impl<'a> Types<'a> {
                 (o, j, strategy)
             }
         };
+        out.push_str(&replay_impl(&name, shape));
         // Through serde, only the values the original's `Deserialize` accepts.
         let strategy = if via_serde(def) {
             format!(
@@ -589,6 +591,52 @@ impl<'a> Types<'a> {
             }
         }
     }
+}
+
+/// `Replay` for the mirror `name`: its fields in order, after the index of the variant.
+fn replay_impl(name: &str, shape: &Shape) -> String {
+    let save = |f: &Fields| -> String {
+        binders(f)
+            .iter()
+            .map(|b| format!(" Replay::save({b}, out);"))
+            .collect()
+    };
+    let load = |f: &Fields| vec!["Replay::load(words)?"; f.types().len()].join(", ");
+    let (save, load) = match shape {
+        Shape::Struct { fields } => (
+            format!(
+                "let {name}({}) = self;{}",
+                binders(fields).join(", "),
+                save(fields)
+            ),
+            format!("Some({name}({}))", load(fields)),
+        ),
+        Shape::Enum { variants } => {
+            let mut saves = String::new();
+            let mut loads = String::new();
+            for (i, v) in variants.iter().enumerate() {
+                let _ = write!(
+                    saves,
+                    "\n            {name}::V{i}({}) => {{ support::save_index({i}, out);{} }}",
+                    binders(&v.fields).join(", "),
+                    save(&v.fields)
+                );
+                let _ = write!(
+                    loads,
+                    "\n            {i} => Some({name}::V{i}({})),",
+                    load(&v.fields)
+                );
+            }
+            (
+                format!("match self {{ {saves} }}"),
+                format!("match support::load_index(words)? {{ {loads}\n            _ => None }}"),
+            )
+        }
+    };
+    format!(
+        "impl Replay for {name} {{\n    fn save(&self, out: &mut String) {{\n        {save}\n    }}\n    \
+         fn load(words: &mut support::Words<'_>) -> Option<Self> {{\n        {load}\n    }}\n}}\n"
+    )
 }
 
 /// Whether the harness builds and reads values of `def` through serde: it cannot do it field by

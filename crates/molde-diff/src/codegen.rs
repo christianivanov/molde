@@ -252,7 +252,7 @@ pub fn main_rs(
     }
     out.push_str(
         "\nuse proptest::prelude::*;\n\
-         use support::{Obs, Run};\n\n",
+         use support::{Call, Run};\n\n",
     );
     let strings: Vec<String> = dictionary
         .strings
@@ -347,11 +347,17 @@ fn entry(
     };
     let mut text = format!(
         "// {}\nfn t{i}(rebuild: &str, run: &Run) -> Option<String> {{\n    \
-         type In = {input_ty};\n    let depth: u32 = {MAX_DEPTH};\n    let strategy = {strategy};\n    let call_orig = {};\n    \
-         let call_rebuild: Box<dyn Fn(&In) -> Obs + '_> = match rebuild {{\n",
+         type In = {input_ty};\n    let depth: u32 = {MAX_DEPTH};\n    let strategy = {strategy};\n    \
+         // The original first.\n    let sides: Vec<(&str, Call<'_, In>)> = vec![\n",
         target.path,
-        call(ORIG, &target.orig_path, None),
     );
+    let mut side = |name: &str, call: String| {
+        let _ = writeln!(
+            text,
+            "        ({name:?}, Box::new({call}) as Call<'_, In>),"
+        );
+    };
+    side(ORIG, call(ORIG, &target.orig_path, None));
     for id in rebuilds {
         // The mutant crate has the original's names; with no mutant on, it is the original.
         let path = if *id == MUTANT {
@@ -359,24 +365,17 @@ fn entry(
         } else {
             &target.rebuild_path
         };
-        let _ = writeln!(
-            text,
-            "        \"{id}\" => Box::new({}),",
-            call(id, path, None)
-        );
+        side(id, call(id, path, None));
     }
     for &mutant in &target.mutants {
-        let _ = writeln!(
-            text,
-            "        \"{}\" => Box::new({}),",
-            mutant_id(mutant),
-            call(MUTANT, &target.orig_path, Some(mutant))
+        side(
+            &mutant_id(mutant),
+            call(MUTANT, &target.orig_path, Some(mutant)),
         );
     }
     let _ = write!(
         text,
-        "        _ => return None,\n    }};\n    \
-         Some(run.pair(strategy, call_orig, call_rebuild, {}))\n}}\n\n",
+        "    ];\n    run.target(rebuild, strategy, &sides, {})\n}}\n\n",
         target.normalize.code()
     );
     text
@@ -549,7 +548,7 @@ mod tests {
         );
         assert!(
             main.contains(
-                "\"m012\" => Box::new(|x: &In| {\n            mutant::__molde_mutants::set(12);"
+                "(\"m012\", Box::new(|x: &In| {\n            mutant::__molde_mutants::set(12);"
             ),
             "{main}"
         );
@@ -559,7 +558,7 @@ mod tests {
         );
         assert!(
             main.contains(
-                "run.pair(strategy, call_orig, call_rebuild, support::Norm { float_ulps: None, \
+                "run.target(rebuild, strategy, &sides, support::Norm { float_ulps: None, \
                  float_epsilon: Some(1e-9_f64), unordered: true, err_variant_only: false, \
                  compare_panic_messages: false })"
             ),
@@ -580,7 +579,7 @@ mod tests {
             main.contains("support::Observe::observe(&orig::slugify(&a0, a1))"),
             "{main}"
         );
-        assert!(main.contains("\"r01\" => Box::new("), "{main}");
+        assert!(main.contains("(\"r01\", Box::new("), "{main}");
         assert!(
             main.contains("support::Observe::observe(&r01::f1(&a0, a1))"),
             "{main}"

@@ -418,6 +418,8 @@ dependencies = [
 name = "molde-classify"
 version = "0.1.0-dev"
 dependencies = [
+ "molde-core",
+ "molde-diff",
  "molde-extract",
  "proc-macro2",
  "quote",
@@ -441,6 +443,7 @@ dependencies = [
  "molde-diff",
  "molde-extract",
  "molde-sandbox",
+ "serde",
  "serde_json",
  "tempfile",
  "time",

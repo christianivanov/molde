@@ -161,8 +161,8 @@ pub fn describe(run: &PairRun) -> String {
     }
 }
 
-/// What the other side did, in a few words.
-fn shown(observation: &Observation) -> String {
+/// What a call did, in a few words.
+pub fn shown(observation: &Observation) -> String {
     match observation {
         Observation::Value(v) => format!("returns {v}"),
         Observation::Panic(_) => "panics".into(),

@@ -1,12 +1,14 @@
 //! `molde diff`: the differential harness between the original and every successful rebuild
-//! (SPEC.md §5.4).
+//! (SPEC.md §5.4), then what each of them does on every divergent input (§5.5).
+
+use std::path::Path;
 
 use anyhow::{Context, bail};
 use molde_core::run::RebuildId;
 use molde_diff::{
-    BUILD_TIMEOUT, DIFF_SCHEMA_VERSION, DiffReport, DivergenceRecord, HarnessSpec, Normalize,
-    PairArgs, PairResult, Planned, Sizes, TargetDiff, build, generate, pair_limit, pair_seed,
-    run_pair,
+    BUILD_TIMEOUT, DIFF_SCHEMA_VERSION, DiffReport, DivergenceRecord, EvaluationRecord,
+    HarnessSpec, Normalize, PairArgs, PairResult, Planned, Sizes, TargetDiff, build, evaluate,
+    evaluation_limit, generate, pair_limit, pair_seed, run_pair,
 };
 
 use crate::harness::{
@@ -67,6 +69,12 @@ pub fn diff(options: &Options) -> anyhow::Result<()> {
         targets: results,
     };
     let mut records: Vec<DivergenceRecord> = Vec::new();
+    let mut evaluations: Vec<EvaluationRecord> = Vec::new();
+    // Made from the results about to be replaced.
+    if layout.gaps().exists() {
+        std::fs::remove_file(layout.gaps())
+            .with_context(|| format!("cannot remove {}", layout.gaps().display()))?;
+    }
 
     if !targets.is_empty() {
         ensure_original(&layout, &manifest)?;
@@ -97,7 +105,11 @@ pub fn diff(options: &Options) -> anyhow::Result<()> {
         generate(&spec, &harness)?;
 
         let pairs = (targets.len() * rebuilds.len()) as u32;
-        let wall = BUILD_TIMEOUT + pair_limit(diff.cases_per_fn, diff.timeout_ms) * pairs;
+        // A pair has at most 8 divergences, and one more when its process dies.
+        let wall = BUILD_TIMEOUT
+            + (pair_limit(diff.cases_per_fn, diff.timeout_ms)
+                + evaluation_limit(9, rebuilds.len() + 1, diff.timeout_ms))
+                * pairs;
         // The vendor volume is kept alive until the sandbox is gone.
         let (mut sandbox, _vendor) = sandbox(
             config.sandbox.backend,
@@ -112,7 +124,9 @@ pub fn diff(options: &Options) -> anyhow::Result<()> {
         );
         build(&mut sandbox).context("cannot build the harness")?;
 
+        let ids: Vec<String> = rebuilds.iter().map(RebuildId::to_string).collect();
         for (index, (slot, target)) in targets.iter().enumerate() {
+            let first = records.len();
             for id in &rebuilds {
                 let rebuild = id.to_string();
                 let seed = pair_seed(config.rebuild.seed, &target.path, &rebuild);
@@ -142,26 +156,75 @@ pub fn diff(options: &Options) -> anyhow::Result<()> {
                         }),
                 );
             }
+            // Each divergent input on every side: other rebuilds may have missed it, or may do
+            // something else there.
+            let mut inputs = distinct_inputs(&records[first..]);
+            let saved: Vec<&str> = inputs.iter().map(|i| i.replay.as_str()).collect();
+            let done = evaluate(&mut sandbox, index, &ids, diff.timeout_ms, &saved)?;
+            for (input, evaluation) in inputs.iter_mut().zip(done) {
+                input.outcomes = evaluation.outcomes;
+                input.error = evaluation.error;
+                if let Some(error) = &input.error {
+                    eprintln!(
+                        "warning: cannot evaluate {} on {}: {error}",
+                        target.path, input.input
+                    );
+                }
+            }
+            evaluations.append(&mut inputs);
         }
     }
 
     let json = serde_json::to_string_pretty(&out)?;
     std::fs::write(layout.diff_json(), json + "\n")
         .with_context(|| format!("cannot write {}", layout.diff_json().display()))?;
+    write_lines(&layout.divergences(), &records)?;
+    write_lines(&layout.evaluations(), &evaluations)?;
+    summarize(&out);
+    println!(
+        "results: {}, {}, {}",
+        layout.diff_json().display(),
+        layout.divergences().display(),
+        layout.evaluations().display()
+    );
+    Ok(())
+}
+
+/// The distinct inputs of `records`, divergences of one function, to evaluate on every side.
+fn distinct_inputs(records: &[DivergenceRecord]) -> Vec<EvaluationRecord> {
+    let mut inputs: Vec<EvaluationRecord> = Vec::new();
+    for record in records {
+        let found = &record.divergence;
+        match inputs.iter_mut().find(|i| i.replay == found.replay) {
+            Some(input) => {
+                input.shrunk |= found.shrunk;
+                if !input.found_by.contains(&record.rebuild) {
+                    input.found_by.push(record.rebuild.clone());
+                }
+            }
+            None => inputs.push(EvaluationRecord {
+                function: record.function.clone(),
+                input: found.input.clone(),
+                input_json: found.input_json.clone(),
+                replay: found.replay.clone(),
+                shrunk: found.shrunk,
+                found_by: vec![record.rebuild.clone()],
+                outcomes: Vec::new(),
+                error: None,
+            }),
+        }
+    }
+    inputs
+}
+
+/// Writes `records` as JSON lines.
+fn write_lines<T: serde::Serialize>(path: &Path, records: &[T]) -> anyhow::Result<()> {
     let mut lines = String::new();
-    for record in &records {
+    for record in records {
         lines.push_str(&serde_json::to_string(record)?);
         lines.push('\n');
     }
-    std::fs::write(layout.divergences(), lines)
-        .with_context(|| format!("cannot write {}", layout.divergences().display()))?;
-    summarize(&out);
-    println!(
-        "results: {}, {}",
-        layout.diff_json().display(),
-        layout.divergences().display()
-    );
-    Ok(())
+    std::fs::write(path, lines).with_context(|| format!("cannot write {}", path.display()))
 }
 
 fn summarize(report: &DiffReport) {

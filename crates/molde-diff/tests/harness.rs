@@ -8,8 +8,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use molde_diff::{
-    End, Observation, PairArgs, Planned, Side, Sizes, build, fetch_dependencies, generate,
-    pair_seed, plan, run_pair,
+    End, Observation, PairArgs, Planned, Side, Sizes, build, evaluate, fetch_dependencies,
+    generate, pair_seed, plan, run_pair,
 };
 use molde_extract::{CrateSource, ExtractReport, FnFilter, TargetEntry, select, user_types};
 use molde_sandbox::{Limits, Sandbox};
@@ -276,6 +276,56 @@ fn the_harness_tells_rebuilds_apart() {
         );
     }
 
+    // Every side on inputs that pairs found.
+    let ids = ["r00".to_owned(), "r01".to_owned()];
+    let mut all_sides = |target: usize, inputs: &[&str]| {
+        let done = evaluate(&mut sandbox, target, &ids, 200, inputs).unwrap();
+        assert_eq!(done.len(), inputs.len());
+        done.into_iter()
+            .map(|e| {
+                assert_eq!(e.error, None);
+                let sides: Vec<&str> = e.outcomes.iter().map(|o| o.side.as_str()).collect();
+                assert_eq!(sides, ["orig", "r00", "r01"]);
+                let groups: Vec<usize> = e.outcomes.iter().map(|o| o.group).collect();
+                let did: Vec<Observation> = e.outcomes.into_iter().map(|o| o.did).collect();
+                (did, groups)
+            })
+            .collect::<Vec<_>>()
+    };
+    let value = |v: &str| Observation::Value(v.into());
+    let half = all_sides(0, &["-3", "4"]);
+    assert_eq!(
+        half[0],
+        (vec![value("-1"), value("-1"), value("-2")], vec![0, 0, 1])
+    );
+    assert_eq!(half[1], (vec![value("2"); 3], vec![0; 3]));
+    // spin: a hang ends its process, not the evaluation.
+    let spin = all_sides(3, &["7", "1", "23"]);
+    assert_eq!(
+        spin[0],
+        (
+            vec![value("7"), value("7"), Observation::Timeout],
+            vec![0, 0, 1]
+        )
+    );
+    assert_eq!(spin[1], (vec![value("1"); 3], vec![0; 3]));
+    assert_eq!(spin[2].0[2], Observation::Timeout);
+    // deep: a crash is that side's outcome, on its input only.
+    let deep = all_sides(4, &["1", "3", "4", "7"]);
+    for (i, n) in [(0, "1"), (2, "4")] {
+        assert_eq!(deep[i], (vec![value(n); 3], vec![0; 3]));
+    }
+    for (i, n) in [(1, "3"), (3, "7")] {
+        assert_eq!(deep[i].0[..2], [value(n), value(n)]);
+        assert!(matches!(deep[i].0[2], Observation::Crash(_)), "{deep:?}");
+        assert_eq!(deep[i].1, [0, 0, 1]);
+    }
+    // nesting: an input of the crate's types, as the pair saved it.
+    let nested = &pair.divergences[0];
+    let (did, groups) = all_sides(8, &[&nested.replay]).remove(0);
+    assert_eq!(did[1..], [nested.original.clone(), nested.rebuilt.clone()]);
+    assert_eq!(groups, [0, 0, 1]);
+
     // An unknown rebuild is the caller's mistake.
     let pair = run(&mut sandbox, 0, "r99");
     assert!(matches!(pair.end, End::Aborted { .. }), "{pair:?}");
@@ -463,4 +513,9 @@ fn the_serde_fallback_builds_what_the_harness_cannot() {
     );
     assert_eq!(first.original, Observation::Value("4".into()));
     assert_eq!(first.rebuilt, Observation::Value("3".into()));
+    let ids = ["r00".to_owned(), "r01".to_owned()];
+    let done = evaluate(&mut sandbox, 3, &ids, 1000, &[&first.replay]).unwrap();
+    assert_eq!(done[0].error, None);
+    let groups: Vec<usize> = done[0].outcomes.iter().map(|o| o.group).collect();
+    assert_eq!(groups, [0, 0, 1], "{done:?}");
 }

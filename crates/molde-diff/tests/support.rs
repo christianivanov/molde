@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use proptest::prelude::*;
-use support::{Norm, Obs, Observe, Ov, Run, json_string, observe, to_json};
+use support::{
+    Call, Evaluate, Norm, Obs, Observe, Ov, Replay, Run, json_string, load, observe, save, to_json,
+};
 
 #[test]
 fn values_render_canonically() {
@@ -334,4 +336,157 @@ fn normalizers_decide_divergences() {
         ..Norm::default()
     };
     assert_eq!(search(relaxed), 0);
+}
+
+/// Saves and loads `value`, which must come back the same, on one line of text.
+fn round_trip<T: Replay + std::fmt::Debug>(value: T) {
+    let text = save(&value);
+    assert!(!text.contains('\n'));
+    let back: T = load(&text).unwrap_or_else(|| panic!("{value:?} does not load from {text:?}"));
+    assert_eq!(format!("{back:?}"), format!("{value:?}"));
+    assert_eq!(save(&back), text);
+}
+
+#[test]
+fn saved_inputs_load_back() {
+    round_trip(());
+    round_trip((u128::MAX, i128::MIN, -1i8, true, '\u{10FFFF}'));
+    round_trip((String::new(), " a\n\"é\u{0}".to_owned()));
+    round_trip(vec![vec![], vec![Some(1u8), None]]);
+    round_trip((
+        Ok::<u8, String>(1),
+        Err::<u8, String>("no".into()),
+        [1u8, 2],
+    ));
+    round_trip::<BTreeMap<String, BTreeSet<i8>>>([("k".into(), [3, -1].into())].into());
+    // What JSON cannot tell apart.
+    round_trip((Some(None::<u8>), None::<Option<u8>>));
+    let negative_nan = f64::from_bits(f64::NAN.to_bits() | 1 << 63);
+    let (nan, zero): (f64, f32) = load(&save(&(negative_nan, -0.0f32))).unwrap();
+    assert!(nan.is_nan() && nan.is_sign_negative() && zero.is_sign_negative());
+    // Equal hash maps are saved alike.
+    let map: HashMap<u8, char> = (0..20).map(|i| (i, 'x')).collect();
+    let same: HashMap<u8, char> = (0..20).rev().map(|i| (i, 'x')).collect();
+    assert_eq!(save(&map), save(&same));
+    assert_eq!(load::<HashMap<u8, char>>(&save(&map)), Some(map));
+}
+
+#[test]
+fn what_is_not_a_saved_input_does_not_load() {
+    assert_eq!(load::<(u8,)>("256"), None);
+    assert_eq!(load::<(u8,)>("1 2"), None);
+    assert_eq!(load::<Vec<u8>>("3 1 2"), None);
+    assert_eq!(load::<Option<u8>>("2 1"), None);
+    assert_eq!(load::<String>("1 55296"), None);
+}
+
+type Input = (Vec<(String, f64)>, Option<Vec<char>>, [i64; 3]);
+
+proptest! {
+    #[test]
+    fn any_input_loads_back(input: Input) {
+        let text = save(&input);
+        let back: Input = load(&text).unwrap();
+        prop_assert_eq!(save(&back), text);
+    }
+}
+
+#[test]
+fn an_evaluation_groups_the_sides_that_agree() {
+    let sides: Vec<(&str, Call<'_, (f64,)>)> = vec![
+        ("orig", Box::new(|&(x,)| value(x))),
+        ("r00", Box::new(|_| Obs::Panic(Some("no".into())))),
+        ("r01", Box::new(|&(x,)| value(x + 0.5))),
+        ("r02", Box::new(|_| Obs::Panic(None))),
+        ("r03", Box::new(|&(x,)| value(x + 10.0))),
+    ];
+    let evaluate = |inputs: &[&str], first: usize, skip: &[&str]| {
+        let (mut run, _dir) = run(0, 0, 1000);
+        run.evaluate = Some(Evaluate {
+            inputs: inputs.iter().map(|s| (*s).to_owned()).collect(),
+            first,
+            skip: skip.iter().map(|s| (*s).to_owned()).collect(),
+        });
+        let tolerant = Norm {
+            float_epsilon: Some(1.0),
+            ..Norm::default()
+        };
+        assert_eq!(
+            run.target("", (any::<f64>(),), &sides, tolerant),
+            None::<String>
+        );
+        // `input:side=group` or `input:end`.
+        run.divergences()
+            .iter()
+            .map(|l| {
+                let line = summary(l);
+                let outcome = &line["outcome"];
+                match outcome["side"].as_str() {
+                    Some(side) => format!("{}:{side}={}", line["input"], outcome["group"]),
+                    None => format!("{}:{}", line["input"], line["end"].as_str().unwrap()),
+                }
+            })
+            .collect::<Vec<String>>()
+    };
+    let one = save(&(1.0f64,));
+    assert_eq!(
+        evaluate(&[&one, "junk"], 0, &[]),
+        [
+            "0:orig=0",
+            "0:r00=1",
+            "0:r01=0",
+            "0:r02=1",
+            "0:r03=2",
+            "0:completed",
+            "1:aborted"
+        ]
+    );
+    // Sides are skipped on the first input only.
+    assert_eq!(
+        evaluate(&["junk", &one, &one], 1, &["r00", "r01"]),
+        [
+            "1:orig=0",
+            "1:r02=1",
+            "1:r03=2",
+            "1:completed",
+            "2:orig=0",
+            "2:r00=1",
+            "2:r01=0",
+            "2:r02=1",
+            "2:r03=2",
+            "2:completed"
+        ]
+    );
+}
+
+#[test]
+fn an_evaluation_stops_after_an_input_that_hangs() {
+    let (mut run, _dir) = run(0, 0, 50);
+    run.evaluate = Some(Evaluate {
+        inputs: ["1", "2", "3"].map(str::to_owned).to_vec(),
+        first: 0,
+        skip: Vec::new(),
+    });
+    let run = &run;
+    let sides: Vec<(&str, Call<'_, (u8,)>)> = vec![
+        ("orig", Box::new(|&(x,)| value(x))),
+        (
+            "r00",
+            Box::new(move |&(x,)| {
+                run.call(move || {
+                    if x == 2 {
+                        std::thread::sleep(Duration::from_millis(400));
+                    }
+                    x.observe()
+                })
+            }),
+        ),
+    ];
+    run.target("", (any::<u8>(),), &sides, Norm::default());
+    let lines = run.divergences();
+    let last = summary(lines.last().unwrap());
+    assert_eq!(
+        (&last["input"], &last["end"]),
+        (&1.into(), &"completed".into())
+    );
 }

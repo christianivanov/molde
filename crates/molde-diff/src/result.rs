@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::codegen::Normalize;
 
 /// The `diff.json` schema version. 2: divergences are shrunk, several per pair, and listed in
-/// `divergences.jsonl`; `diff.json` counts them.
-pub const DIFF_SCHEMA_VERSION: u32 = 2;
+/// `divergences.jsonl`; `diff.json` counts them. 3: each divergence has its input's `replay`
+/// form, and `evaluations.jsonl` holds what every rebuild does on it.
+pub const DIFF_SCHEMA_VERSION: u32 = 3;
 
 /// The contents of `diff.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95,6 +96,9 @@ pub struct Divergence {
     /// The input as JSON: `null` for `()` and `None`, `{"Ok": v}`, arrays for tuples, arrays
     /// of `[key, value]` pairs for maps, and `"NaN"`, `"inf"`, `"-inf"` for those floats.
     pub input_json: serde_json::Value,
+    /// The input as the harness saves it, without loss, to run it again ([`crate::evaluate`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub replay: String,
     pub original: Observation,
     pub rebuilt: Observation,
     /// Whether proptest shrank the input to a minimal one. A divergence where a call timed
@@ -153,10 +157,50 @@ pub struct DivergenceRecord {
     pub divergence: Divergence,
 }
 
+/// What the original and every rebuild do on one divergent input: a line of
+/// `evaluations.jsonl`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvaluationRecord {
+    /// The function's path, with the original names.
+    pub function: String,
+    /// The input, as in [`Divergence`].
+    pub input: String,
+    pub input_json: serde_json::Value,
+    pub replay: String,
+    pub shrunk: bool,
+    /// The rebuilds whose comparison with the original found this input.
+    pub found_by: Vec<String>,
+    /// One entry per side: the original, then every rebuild. Shorter when `error` is set.
+    pub outcomes: Vec<Outcome>,
+    /// Why some sides could not be evaluated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// What one side did on an evaluated input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outcome {
+    /// `orig`, or a rebuild's id.
+    pub side: String,
+    pub did: Observation,
+    /// Sides with the same number did the same, under the function's normalizers.
+    pub group: usize,
+}
+
 /// The lines the harness prints: each divergence as it is found, then a summary.
 #[derive(Debug, Deserialize)]
 pub(crate) struct DivergenceLine {
     pub divergence: Divergence,
+}
+
+/// The lines an evaluation prints: what a side did on an input, or how that input ended.
+#[derive(Debug, Deserialize)]
+pub(crate) struct EvaluationLine {
+    /// The input's index.
+    pub input: usize,
+    pub outcome: Option<Outcome>,
+    pub end: Option<String>,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -174,7 +218,7 @@ mod tests {
     #[test]
     fn the_harness_output_parses() {
         let line: DivergenceLine = serde_json::from_str(
-            r#"{"divergence":{"input":"(\"é\",)","input_json":["é"],"original":{"value":"\"\""},"rebuilt":"timeout","shrunk":false}}"#,
+            r#"{"divergence":{"input":"(\"é\",)","input_json":["é"],"replay":"1 233","original":{"value":"\"\""},"rebuilt":"timeout","shrunk":false}}"#,
         )
         .unwrap();
         assert_eq!(
@@ -182,6 +226,7 @@ mod tests {
             Divergence {
                 input: "(\"é\",)".into(),
                 input_json: serde_json::json!(["é"]),
+                replay: "1 233".into(),
                 original: Observation::Value("\"\"".into()),
                 rebuilt: Observation::Timeout,
                 shrunk: false,
@@ -204,6 +249,7 @@ mod tests {
         let divergence = Divergence {
             input: "(-1,)".into(),
             input_json: serde_json::json!([-1]),
+            replay: "-1".into(),
             original: Observation::Value("0".into()),
             rebuilt: Observation::Crash("SIGABRT".into()),
             shrunk: true,
@@ -229,7 +275,7 @@ mod tests {
         let line = serde_json::to_string(&record).unwrap();
         assert_eq!(
             line,
-            r#"{"function":"crate::half","rebuild":"r00","seed":7,"input":"(-1,)","input_json":[-1],"original":{"value":"0"},"rebuilt":{"crash":"SIGABRT"},"shrunk":true}"#
+            r#"{"function":"crate::half","rebuild":"r00","seed":7,"input":"(-1,)","input_json":[-1],"replay":"-1","original":{"value":"0"},"rebuilt":{"crash":"SIGABRT"},"shrunk":true}"#
         );
         assert_eq!(
             serde_json::from_str::<DivergenceRecord>(&line).unwrap(),

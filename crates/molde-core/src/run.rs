@@ -376,7 +376,6 @@ impl RunLayout {
         self.root.join("harness")
     }
 
-    /// What the harness observed, pair by pair.
     /// `calibration.json`: what `molde calibrate` found.
     pub fn calibration_json(&self) -> PathBuf {
         self.root.join("calibration.json")
@@ -387,12 +386,18 @@ impl RunLayout {
         self.root.join("calibration")
     }
 
+    /// What the harness observed, pair by pair.
     pub fn diff_json(&self) -> PathBuf {
         self.root.join("diff.json")
     }
 
     pub fn divergences(&self) -> PathBuf {
         self.root.join("divergences.jsonl")
+    }
+
+    /// What the original and every rebuild do on each divergent input.
+    pub fn evaluations(&self) -> PathBuf {
+        self.root.join("evaluations.jsonl")
     }
 
     /// `overfit.json`: which rebuilds overfit which targets (`molde classify`).
@@ -405,6 +410,7 @@ impl RunLayout {
         self.root.join("overfit")
     }
 
+    /// `gaps.json`: the divergent inputs, classified and clustered (`molde classify`).
     pub fn gaps(&self) -> PathBuf {
         self.root.join("gaps.json")
     }

@@ -324,8 +324,47 @@ fn diverging_in(run: &Path, function: &str) -> Vec<String> {
     diverging
 }
 
-/// `molde diff` after the mock rebuilds: the rebuilds that diverge on `function`.
-fn diff(name: &str, function: &str) -> Vec<String> {
+/// `molde diff` and `molde classify` after the mock rebuilds.
+struct Compared {
+    dir: tempfile::TempDir,
+    /// The rebuilds that diverge on the function.
+    diverging: Vec<String>,
+}
+
+impl Compared {
+    /// The function's entry in `gaps.json`, after `molde classify`.
+    fn classify(&self) -> Value {
+        let out = ok(self.dir.path(), &["classify"]);
+        assert!(out.contains("gaps in "), "{out}");
+        let text = fs::read_to_string(run_dir(self.dir.path()).join("gaps.json")).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()["functions"][0].clone()
+    }
+
+    /// Every gap as `kind: divergent rebuilds`, sorted.
+    fn gaps(&self) -> Vec<String> {
+        let mut gaps: Vec<String> = self.classify()["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| {
+                let mut divergent: Vec<&str> = g["behaviors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|b| b["as_original"] == false)
+                    .flat_map(|b| b["rebuilds"].as_array().unwrap())
+                    .map(|r| r.as_str().unwrap())
+                    .collect();
+                divergent.sort_unstable();
+                format!("{}: {}", g["kind"].as_str().unwrap(), divergent.join(" "))
+            })
+            .collect();
+        gaps.sort();
+        gaps
+    }
+}
+
+fn diff(name: &str, function: &str) -> Compared {
     let dir = target(name, "");
     ok(dir.path(), &["extract"]);
     ok(dir.path(), &["rebuild"]);
@@ -334,7 +373,8 @@ fn diff(name: &str, function: &str) -> Vec<String> {
     let run = run_dir(dir.path());
     assert!(run.join("original/src/lib.rs").is_file());
     assert!(run.join("harness/src/main.rs").is_file());
-    diverging_in(&run, function)
+    let diverging = diverging_in(&run, function);
+    Compared { dir, diverging }
 }
 
 // The planted gaps (fixtures/README.md), found by the harness.
@@ -342,48 +382,106 @@ fn diff(name: &str, function: &str) -> Vec<String> {
 #[test]
 fn slug_diff() {
     // Non-ASCII dropped, transliterated or kept; two rebuilds treat it as a separator.
-    assert_eq!(diff("slug", "crate::slugify"), ["r01", "r02", "r03"]);
+    let slug = diff("slug", "crate::slugify");
+    assert_eq!(slug.diverging, ["r01", "r02", "r03"]);
+    // `é` transliterated or kept; what only one of them drops or keeps.
+    assert_eq!(
+        slug.gaps(),
+        ["ambiguity: r02 r03", "isolated: r01", "isolated: r03"]
+    );
+    for gap in slug.classify()["gaps"].as_array().unwrap() {
+        assert_eq!(gap["shape"], serde_json::json!(["non_ascii"]), "{gap}");
+    }
 }
 
 #[test]
 fn stats_diff() {
     // The lower and the upper middle, and an average that panics on NaN.
-    assert_eq!(diff("stats", "crate::median"), ["r01", "r03", "r04"]);
+    let stats = diff("stats", "crate::median");
+    assert_eq!(stats.diverging, ["r01", "r03", "r04"]);
+    // The planted gap comes first: an even length, nothing else special about the input.
+    let gap = stats.classify()["gaps"][0].clone();
+    assert_eq!(gap["kind"], "ambiguity");
+    assert_eq!(gap["shape"], serde_json::json!([]));
+    assert_eq!(gap["input_json"][0].as_array().unwrap().len() % 2, 0);
+    let behaviors = gap["behaviors"].as_array().unwrap();
+    assert_eq!(
+        behaviors[0]["rebuilds"],
+        serde_json::json!(["r00", "r02", "r04"])
+    );
+    assert_eq!(behaviors[0]["as_original"], true);
+    assert_eq!(behaviors.len(), 3, "{gap}");
+    // And the average that panics on NaN.
+    assert!(stats.gaps().contains(&"isolated: r04".to_owned()));
 }
 
 #[test]
 fn range_diff() {
     // lo > hi: swap, panic, return lo twice; one rebuild does what the original does.
+    let range = diff("range", "crate::clamp_range");
+    assert_eq!(range.diverging, ["r00", "r01", "r02", "r03"]);
+    // Swapping gives the original's answer when the value is at most `hi`.
     assert_eq!(
-        diff("range", "crate::clamp_range"),
-        ["r00", "r01", "r02", "r03"]
+        range.gaps(),
+        ["ambiguity: r00 r01 r02 r03", "ambiguity: r01 r02 r03"]
     );
+    for gap in range.classify()["gaps"].as_array().unwrap() {
+        let args = &gap["input_json"];
+        assert!(args[1].as_i64() > args[2].as_i64(), "{gap}");
+    }
+
+    // Two rebuilds return `lo`: with `consensus_k = 2` that is a surprise, without another diff.
+    let config = range.dir.path().join("molde.toml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("\n[classify]\nconsensus_k = 2\n");
+    fs::write(&config, text).unwrap();
+    let entry = range.classify();
+    assert_eq!(entry["consensus_k"], 2);
+    assert_eq!(entry["gaps"][0]["kind"], "surprise");
+
+    // The diff of an older molde has no evaluations.
+    let diff_json = run_dir(range.dir.path()).join("diff.json");
+    let text = fs::read_to_string(&diff_json).unwrap();
+    let old = text.replace("\"schema_version\": 3", "\"schema_version\": 2");
+    assert_ne!(old, text);
+    fs::write(&diff_json, old).unwrap();
+    let err = fails(range.dir.path(), &["classify"]);
+    assert!(err.contains("run `molde diff` again"), "{err}");
 }
 
 #[test]
 fn tight_diff() {
-    assert!(diff("tight", "crate::add").is_empty());
+    let tight = diff("tight", "crate::add");
+    assert!(tight.diverging.is_empty());
+    assert!(tight.gaps().is_empty());
 }
 
 #[test]
 fn buggy_diff() {
     // Every rebuild applies the 400-year rule the original misses.
-    assert_eq!(
-        diff("buggy", "crate::is_leap"),
-        ["r00", "r01", "r02", "r03", "r04"]
-    );
+    let buggy = diff("buggy", "crate::is_leap");
+    assert_eq!(buggy.diverging, ["r00", "r01", "r02", "r03", "r04"]);
+    assert_eq!(buggy.gaps(), ["surprise: r00 r01 r02 r03 r04"]);
 }
 
 #[test]
 fn overfit_diff() {
     // The rebuild that hardcodes the test inputs.
-    assert_eq!(diff("overfit", "crate::fizz"), ["r04"]);
+    let overfit = diff("overfit", "crate::fizz");
+    assert_eq!(overfit.diverging, ["r04"]);
+    // It does not count, so what only it does is no gap.
+    let entry = overfit.classify();
+    assert_eq!(entry["overfit"], serde_json::json!(["r04"]));
+    assert_eq!(entry["gaps"], serde_json::json!([]));
+    assert!(entry["set_aside"]["overfit_only"].as_u64().unwrap() > 0);
 }
 
 #[test]
 fn dur_diff() {
     // Overflow saturates or panics; the other three make it an error, as the original does.
-    assert_eq!(diff("dur", "crate::parse_duration"), ["r01", "r02"]);
+    let dur = diff("dur", "crate::parse_duration");
+    assert_eq!(dur.diverging, ["r01", "r02"]);
+    assert_eq!(dur.gaps(), ["ambiguity: r01 r02"]);
 }
 
 #[test]

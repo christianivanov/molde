@@ -699,6 +699,42 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   catches it. The hidden-test path is tested on a crate written by the test, with a rebuild that special-cases
   exactly the hidden inputs.
 
+### Choices made in T4.2 where the spec was silent — §5.5 (classes and clustering)
+
+- **Evaluating every rebuild on every divergent input happens in `molde diff`**, right after each function's pairs,
+  while the harness is built and its sandbox alive. The results are `evaluations.jsonl`, one line per distinct input:
+  what the original and each rebuild did, and which of them agree under the function's normalizers (`group`).
+  `molde classify` then runs no code for the gaps, so trying another `consensus_k` is instant; it reads
+  `[classify]` from `molde.toml` as it is when it runs, like `[diff]`. Without a `molde diff`, it does overfit only and
+  says so. `diff.json` is at `schema_version` 3; `molde classify` refuses another version.
+- **Inputs are saved without loss** (`replay` in `divergences.jsonl`), because `input_json` is made to be read: it
+  drops a NaN's sign, cannot tell `None` from `Some(None)`, and JSON readers round `u128`. The harness saves and loads
+  the generated value (the mirror, for the crate's types), so an evaluation gets the input the pair had.
+- **One process per function, while nothing goes wrong.** After an input where a call did not return, the next one
+  starts in a new process, away from the thread left behind. A call that kills the process is that side's outcome
+  (`crash`), and the input runs again without that side. All crashes on an input are one group.
+- **Classes**, over the rebuilds that do not overfit the function (`n` of them, `consensus_k` resolved with that `n`):
+  - *Surprise*: a group of at least `consensus_k` rebuilds that does not agree with the original.
+  - *Isolated*: exactly one rebuild differs from the original.
+  - *Ambiguity*: everything else, that is, two or more rebuilds differ from the original without a consensus. The
+    spec asks for "≥2 groups and none reaches consensus", which leaves two cases without a class: most rebuilds agree
+    with the original but two or more do not (possible from `n` = 6), and the rebuilds all agree against the original
+    but are fewer than `consensus_k` (`n` = 2). In both, the tests allow two behaviors, counting the original's.
+  - With fewer than 3 rebuilds left, `"auto"` can never call a surprise. `molde classify` says so.
+- **Set aside**, counted per function in `gaps.json` and never turned into gaps: inputs on which only overfit rebuilds
+  differ, inputs on which no rebuild differs when run again (nondeterminism, or a call near its deadline), and inputs
+  that some side could not be evaluated on.
+- **Clustering.** Two inputs can be one gap only with the same *pattern*: the same class, the same kind of outcome in
+  the original, and the same rebuilds differing from it, each with the same kind of outcome (a value, `Ok`, `Err`,
+  `Some`, `None`, a panic, a timeout, a crash). Which rebuilds differ says more about the cause than the input does.
+- **Shape.** The features of an input, anywhere inside it: empty, negative, non-ASCII, boundary (a type's MIN or MAX),
+  infinite, NaN. Zero and lengths other than empty are not features: shrinking leads to them whatever the cause. Within
+  a pattern, an input joins a gap whose features it contains: the pattern shows without the extra ones, so they are
+  not the cause. So `(0, 0, -1)` and `(0, 0, i64::MIN)` are one gap, and an empty string and an `é` are two.
+- **A gap's input** is the one with the fewest features, then shrunk before unshrunk, then the shortest. Gaps are
+  numbered `g00`, `g01`... across the run, per function: surprises first, then ambiguities, then isolated, and the ones
+  with more inputs first.
+
 ### License — §16
 
 `LICENSE` in the repository is Apache-2.0, and the crates declare `license = "Apache-2.0"`. Changing to AGPL-3.0 later

@@ -1,7 +1,9 @@
-//! `molde classify`: for now, overfit detection (SPEC.md §5.5, T4.1). Gaps come with T4.2.
+//! `molde classify`: overfit detection, then the gaps (SPEC.md §5.5).
 //!
 //! For each successful rebuild: the literal heuristic on its source, and its hidden tests, put
 //! back and run in an offline execution sandbox. The results go to `overfit.json`.
+//! Then, from what `molde diff` left, the divergent inputs are classified and clustered into
+//! `gaps.json` ([`crate::gaps`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -32,7 +34,7 @@ pub struct Options {
 }
 
 pub fn classify(options: &Options) -> anyhow::Result<()> {
-    let (_, root) = load_config()?;
+    let (current, root) = load_config()?;
     let (layout, manifest) = open_run(&root, options.run.as_deref())?;
     let rebuilds: Vec<RebuildId> = manifest.successful_rebuilds().map(|r| r.id).collect();
     if rebuilds.is_empty() {
@@ -99,7 +101,13 @@ pub fn classify(options: &Options) -> anyhow::Result<()> {
         out.rebuilds.len(),
         layout.overfit_json().display()
     );
-    Ok(())
+    crate::gaps::gaps(
+        &layout,
+        &report,
+        &rebuilds,
+        &out,
+        current.classify.consensus_k,
+    )
 }
 
 /// Makes the execution sandboxes the hidden tests run in: no network, no agent.

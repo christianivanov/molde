@@ -1,4 +1,5 @@
-//! `molde classify` end to end, with the mock agent: overfit detection (SPEC.md §5.5, T4.1).
+//! `molde classify` end to end, with the mock agent: overfit detection (SPEC.md §5.5). The gaps
+//! are tested with `molde diff`, in `rebuild.rs`.
 
 #![allow(clippy::unwrap_used)]
 
@@ -90,6 +91,9 @@ fn the_hardcoded_fizzbuzz_overfits() {
         "{out}"
     );
     assert!(out.contains("1 of 5 rebuilds overfit"), "{out}");
+    // Without a diff there is nothing to classify yet.
+    assert!(out.contains("no gaps yet: run `molde diff`"), "{out}");
+    assert!(!run_dir(dir.path()).join("gaps.json").exists());
 
     let report = overfit_json(dir.path());
     assert_eq!(report["schema_version"], 1);
