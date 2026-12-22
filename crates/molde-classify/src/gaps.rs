@@ -7,6 +7,7 @@
 //! same outcome pattern and related shapes become one [`Gap`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use molde_core::config::ConsensusK;
 use molde_diff::{EvaluationRecord, ORIG, Observation, Outcome};
@@ -68,6 +69,16 @@ pub enum GapKind {
     Ambiguity,
     /// One rebuild differs from the original, and the others do what it does.
     Isolated,
+}
+
+impl fmt::Display for GapKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Surprise => "surprise",
+            Self::Ambiguity => "ambiguity",
+            Self::Isolated => "isolated",
+        })
+    }
 }
 
 /// Divergences of one function with the same cause, as far as molde can tell.

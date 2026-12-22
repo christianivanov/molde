@@ -1298,6 +1298,8 @@ pub struct Run {
     pub max_divergences: usize,
     /// Cases run so far, shrinking steps left out.
     ran: Cell<u32>,
+    /// Those of them on which the two sides differed.
+    diverging: Cell<u32>,
     hung: Cell<u32>,
     /// The lines printed so far, but the summary.
     found: RefCell<Vec<String>>,
@@ -1313,6 +1315,7 @@ impl Run {
             progress,
             max_divergences: MAX_DIVERGENCES,
             ran: Cell::new(0),
+            diverging: Cell::new(0),
             hung: Cell::new(0),
             found: RefCell::new(Vec::new()),
         }
@@ -1362,9 +1365,10 @@ impl Run {
         let _ = std::fs::write(
             &self.progress,
             format!(
-                "{side}\n{} {}\n{input:?}\n{}\n{}\n{original}",
+                "{side}\n{} {} {}\n{input:?}\n{}\n{}\n{original}",
                 self.ran.get(),
                 self.hung.get(),
+                self.diverging.get(),
                 to_json(input),
                 save(input)
             ),
@@ -1495,6 +1499,10 @@ impl Run {
     /// the input, and the minimal input is run again on both sides, so its observations are
     /// its own. A divergence where a call timed out is not shrunk, and ends the search: every
     /// further attempt could hang another thread.
+    ///
+    /// When the search stops early (enough divergences, or enough rounds), the cases left run
+    /// too, only to count the ones that diverge: the share of diverging cases is then over the
+    /// whole budget, whatever the search found.
     pub fn pair<S>(
         &self,
         strategy: S,
@@ -1543,6 +1551,7 @@ impl Run {
                 }
                 if !failed.get() {
                     failed.set(true);
+                    self.diverging.set(self.diverging.get() + 1);
                     if timed_out {
                         *unshrinkable.borrow_mut() = Some((input, o, r));
                     }
@@ -1557,15 +1566,7 @@ impl Run {
             let minimal = match result {
                 Ok(()) => break,
                 Err(TestError::Abort(reason)) => {
-                    let reason = reason.to_string();
-                    // The only filters keep what the original's `Deserialize` accepts.
-                    stopped = Some(if reason.contains("local rejects") {
-                        "the original's `Deserialize` refused almost every generated value of a \
-                         type built through serde (serde attributes the mirror does not follow?)"
-                            .to_owned()
-                    } else {
-                        reason
-                    });
+                    stopped = Some(aborted(&reason.to_string()));
                     break;
                 }
                 Err(TestError::Fail(_, minimal)) => minimal,
@@ -1595,13 +1596,18 @@ impl Run {
             }
             // Each further hang would leave another thread behind.
             if timed_out {
-                break;
+                left = 0;
             }
             round += 1;
         }
+        // A pair that stops at its first divergence (a mutant) has no use for the count.
+        if left > 0 && stopped.is_none() && self.max_divergences > 1 {
+            stopped = self.count(left, round, &strategy, &orig, &rebuild, &norm);
+        }
         let head = format!(
-            "{{\"cases\":{},\"hung\":{}",
+            "{{\"cases\":{},\"diverging\":{},\"hung\":{}",
             self.ran.get(),
+            self.diverging.get(),
             self.hung.get()
         );
         match stopped {
@@ -1611,6 +1617,64 @@ impl Run {
                 json_string(&reason)
             ),
         }
+    }
+
+    /// Runs `cases` more cases, without shrinking or printing, to count the ones that diverge.
+    /// Ends at the first divergence where a call timed out, as the search does. Returns why it
+    /// could not go on, if so.
+    fn count<S>(
+        &self,
+        cases: u32,
+        round: u32,
+        strategy: &S,
+        orig: &impl Fn(&S::Value) -> Obs,
+        rebuild: &impl Fn(&S::Value) -> Obs,
+        norm: &Norm,
+    ) -> Option<String>
+    where
+        S: Strategy,
+        S::Value: Debug + Json + Replay,
+    {
+        let config = Config {
+            cases,
+            failure_persistence: None,
+            ..Config::default()
+        };
+        let over = Cell::new(false);
+        let result = TestRunner::new_with_rng(config, self.rng(round)).run(strategy, |input| {
+            if over.get() {
+                return Ok(());
+            }
+            self.ran.set(self.ran.get() + 1);
+            let (o, r) = self.both(&input, orig, rebuild);
+            if !o.agrees(&r, norm) {
+                self.diverging.set(self.diverging.get() + 1);
+                over.set(o == Obs::Timeout || r == Obs::Timeout);
+            }
+            if self.hung.get() > MAX_HUNG {
+                over.set(true);
+            }
+            Ok(())
+        });
+        if self.hung.get() > MAX_HUNG {
+            return Some(format!("more than {MAX_HUNG} calls did not return"));
+        }
+        match result {
+            Err(TestError::Abort(reason)) => Some(aborted(&reason.to_string())),
+            _ => None,
+        }
+    }
+}
+
+/// Why proptest gave up on a strategy.
+fn aborted(reason: &str) -> String {
+    // The only filters keep what the original's `Deserialize` accepts.
+    if reason.contains("local rejects") {
+        "the original's `Deserialize` refused almost every generated value of a type built \
+         through serde (serde attributes the mirror does not follow?)"
+            .to_owned()
+    } else {
+        reason.to_owned()
     }
 }
 

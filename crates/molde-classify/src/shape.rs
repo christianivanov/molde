@@ -1,6 +1,7 @@
 //! The shape of an input: what is special about it (SPEC.md §5.5, clustering).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use molde_extract::{Fields, Shape, Ty, UserType};
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,19 @@ pub enum Feature {
     Boundary,
     Infinite,
     Nan,
+}
+
+impl fmt::Display for Feature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Empty => "empty",
+            Self::Negative => "negative",
+            Self::NonAscii => "non-ASCII",
+            Self::Boundary => "boundary value",
+            Self::Infinite => "infinite",
+            Self::Nan => "NaN",
+        })
+    }
 }
 
 /// The features of an input: `json` holds the arguments, of types `inputs`, as the harness

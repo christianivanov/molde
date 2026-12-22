@@ -53,6 +53,7 @@ pub fn classify(options: &Options) -> anyhow::Result<()> {
     let targets = rebuild_targets(&report);
     let literals = visible_test_literals(&layout.blank())?;
 
+    crate::report::discard(&layout)?;
     let checks = layout.overfit();
     clear(&checks)?;
     let maker = if hidden.tests.is_empty() {

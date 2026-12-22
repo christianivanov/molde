@@ -18,6 +18,7 @@ molde-sandbox = { path = "crates/molde-sandbox" }
 molde-agent = { path = "crates/molde-agent" }
 molde-diff = { path = "crates/molde-diff" }
 molde-classify = { path = "crates/molde-classify" }
+molde-report = { path = "crates/molde-report" }
 
 anyhow = "1.0"
 clap = { version = "4.6", features = ["derive"] }
@@ -25,7 +26,8 @@ prettyplease = "0.3"
 proc-macro2 = { version = "1.0", features = ["span-locations"] }
 quote = "1.0"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# float_roundtrip: the numbers of a run read back exactly as they were written.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 syn = { version = "3.0", default-features = false, features = ["clone-impls", "full", "parsing", "printing", "visit", "visit-mut"] }
 tar = { version = "0.4", default-features = false }
 tempfile = "3.27"

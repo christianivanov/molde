@@ -1,13 +1,16 @@
 //! What the harness observed: `diff.json` (SPEC.md §5.4).
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::codegen::Normalize;
 
 /// The `diff.json` schema version. 2: divergences are shrunk, several per pair, and listed in
 /// `divergences.jsonl`; `diff.json` counts them. 3: each divergence has its input's `replay`
-/// form, and `evaluations.jsonl` holds what every rebuild does on it.
-pub const DIFF_SCHEMA_VERSION: u32 = 3;
+/// form, and `evaluations.jsonl` holds what every rebuild does on it. 4: each pair counts its
+/// `diverging` cases, over its whole budget.
+pub const DIFF_SCHEMA_VERSION: u32 = 4;
 
 /// The contents of `diff.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,6 +46,8 @@ pub struct PairResult {
     pub seed: u64,
     /// Cases run, shrinking steps left out.
     pub cases: u32,
+    /// Those of them on which the rebuild differed from the original.
+    pub diverging: u32,
     /// Calls that did not return before their deadline.
     pub hung: u32,
     /// Distinct minimal divergences found, listed in `divergences.jsonl`.
@@ -57,6 +62,7 @@ impl PairResult {
             rebuild,
             seed,
             cases: run.cases,
+            diverging: run.diverging,
             hung: run.hung,
             divergences: run.divergences.len(),
             end: run.end.clone(),
@@ -67,6 +73,12 @@ impl PairResult {
     pub fn diverged(&self) -> bool {
         self.divergences > 0
     }
+
+    /// The share of its cases on which the rebuild differed from the original. `None` if no
+    /// case ran.
+    pub fn divergence_rate(&self) -> Option<f64> {
+        (self.cases > 0).then(|| f64::from(self.diverging) / f64::from(self.cases))
+    }
 }
 
 /// What the harness found for a pair.
@@ -74,6 +86,8 @@ impl PairResult {
 pub struct PairRun {
     /// Cases run, shrinking steps left out.
     pub cases: u32,
+    /// Those of them on which the rebuild differed from the original.
+    pub diverging: u32,
     /// Calls that did not return before their deadline.
     pub hung: u32,
     /// Distinct minimal divergences, in the order found.
@@ -110,8 +124,7 @@ pub struct Divergence {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "end", rename_all = "snake_case")]
 pub enum End {
-    /// The search ran to the end: the cases were spent, or enough divergences were found, or
-    /// a call hung.
+    /// It ran to the end: the cases were spent, or a call hung where the other side did not.
     Completed,
     /// The harness process died during a call: which side, on which input, and how it ended.
     /// When the rebuild's call killed it, that is also the pair's last divergence.
@@ -136,6 +149,18 @@ pub enum Observation {
     Timeout,
     /// It killed the process (a stack overflow, an abort): the end of its stderr.
     Crash(String),
+}
+
+/// In a few words: `returns 3`, `panics`.
+impl fmt::Display for Observation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Value(v) => write!(f, "returns {v}"),
+            Self::Panic(_) => f.write_str("panics"),
+            Self::Timeout => f.write_str("hangs"),
+            Self::Crash(_) => f.write_str("crashes"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +231,7 @@ pub(crate) struct EvaluationLine {
 #[derive(Debug, Deserialize)]
 pub(crate) struct SummaryLine {
     pub cases: u32,
+    pub diverging: u32,
     pub hung: u32,
     #[serde(flatten)]
     pub end: End,
@@ -233,10 +259,14 @@ mod tests {
             }
         );
         let done: SummaryLine =
-            serde_json::from_str(r#"{"cases":2000,"hung":0,"end":"completed"}"#).unwrap();
-        assert_eq!((done.cases, done.end), (2000, End::Completed));
+            serde_json::from_str(r#"{"cases":2000,"diverging":4,"hung":0,"end":"completed"}"#)
+                .unwrap();
+        assert_eq!(
+            (done.cases, done.diverging, done.end),
+            (2000, 4, End::Completed)
+        );
         let aborted: SummaryLine = serde_json::from_str(
-            r#"{"cases":3,"hung":5,"end":"aborted","reason":"more than 4 calls did not return"}"#,
+            r#"{"cases":3,"diverging":0,"hung":5,"end":"aborted","reason":"more than 4 calls did not return"}"#,
         )
         .unwrap();
         assert!(matches!(aborted.end, End::Aborted { .. }));
@@ -256,15 +286,17 @@ mod tests {
         };
         let run = PairRun {
             cases: 12,
+            diverging: 3,
             hung: 0,
             divergences: vec![divergence.clone()],
             end: End::Completed,
         };
         let pair = PairResult::new("r00".into(), 7, &run);
         assert!(pair.diverged() && run.diverged());
+        assert_eq!(pair.divergence_rate(), Some(0.25));
         assert_eq!(
             serde_json::to_string(&pair).unwrap(),
-            r#"{"rebuild":"r00","seed":7,"cases":12,"hung":0,"divergences":1,"end":"completed"}"#
+            r#"{"rebuild":"r00","seed":7,"cases":12,"diverging":3,"hung":0,"divergences":1,"end":"completed"}"#
         );
         let record = DivergenceRecord {
             function: "crate::half".into(),

@@ -20,6 +20,7 @@ mod report;
 mod rewrite;
 mod select;
 mod signature;
+mod size;
 mod source;
 mod split;
 

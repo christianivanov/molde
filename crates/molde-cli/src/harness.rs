@@ -8,9 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use molde_core::config::{DiffConfig, NormalizeConfig, SandboxBackend};
 use molde_core::run::{RunLayout, RunManifest};
-use molde_diff::{
-    End, HarnessTarget, Normalize, Observation, PairRun, Planned, Side, fetch_dependencies, plan,
-};
+use molde_diff::{End, HarnessTarget, Normalize, PairRun, Planned, Side, fetch_dependencies, plan};
 use molde_extract::{ExtractReport, original_crate};
 use molde_sandbox::{
     Docker, Limits, Network, Sandbox, SandboxImage, SandboxSpec, VendorVolume, host_rust_version,
@@ -141,11 +139,11 @@ pub fn sandbox(
 pub fn describe(run: &PairRun) -> String {
     let found = match run.divergences.as_slice() {
         [] => format!("agrees on {} cases", run.cases),
-        [only] => format!("diverges on {} ({})", only.input, shown(&only.rebuilt)),
+        [only] => format!("diverges on {} ({})", only.input, only.rebuilt),
         [first, rest @ ..] => format!(
             "diverges on {} ({}) and {} more",
             first.input,
-            shown(&first.rebuilt),
+            first.rebuilt,
             rest.len()
         ),
     };
@@ -158,15 +156,5 @@ pub fn describe(run: &PairRun) -> String {
         } => format!("{found}; the original crashed on {input}"),
         End::Crash { .. } => format!("{found}; the process died there"),
         End::Aborted { reason } => format!("{found}; not run to the end: {reason}"),
-    }
-}
-
-/// What a call did, in a few words.
-pub fn shown(observation: &Observation) -> String {
-    match observation {
-        Observation::Value(v) => format!("returns {v}"),
-        Observation::Panic(_) => "panics".into(),
-        Observation::Timeout => "hangs".into(),
-        Observation::Crash(_) => "crashes".into(),
     }
 }

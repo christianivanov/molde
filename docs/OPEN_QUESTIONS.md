@@ -17,15 +17,6 @@ irrelevant gaps.
 they cover.
 *Decide by:* T3.1. Validate with the spike (Q11).
 
-### Q2. Binary tightness with N=5 gives very wide intervals — §6
-
-`tightness(f)` counts rebuilds with *zero* divergences. With N=5, the 95% Wilson interval for 0/5 is about [0, 0.43],
-so most results will be statistically indistinguishable from each other.
-
-*Proposal:* also report a continuous **divergence rate**: the fraction of generated inputs on which a rebuild differs
-from the original, averaged over rebuilds. Keep `tightness(f)` as the headline, but use the rate to rank functions.
-*Decide by:* T4.3.
-
 ### Q4. Rebuilds are not really independent — §5.3, §5.5
 
 N rebuilds by the same model with the same prompt tend to converge on the same implementation. This understates gaps,
@@ -36,15 +27,6 @@ detection wants *natural* implementations, gap discovery wants *diverse* ones.
 an LLM would plausibly write. Consider two prompt modes (`natural`, `diverse`: "pick a different plausible
 interpretation where the tests allow it") and a model mix. Measure the pairwise diversity of rebuilds and report it.
 *Decide by:* T2.3.
-
-### Q5. The hidden split changes what is measured — §5.1.5, §6
-
-Rebuilds only see ~80% of the suite, so the reported tightness is that of the visible subset, not of the user's suite.
-A user with a tight suite can get a lower score simply because some pinning tests were hidden.
-
-*Proposal:* say this explicitly in every report ("measured against the visible split"), or run a second, cheaper pass
-with the full suite visible, using the hidden-split pass only for overfit detection.
-*Decide by:* T4.3.
 
 ## Feasibility
 
@@ -80,17 +62,6 @@ turns "no divergence" into a proof for that function, and its tightness needs no
 *Proposal:* in T3.1, compute the domain size for finite types (`bool`, `u8`, `i8`, small tuples and enums of them) and
 enumerate instead of sampling when it fits in `cases_per_fn`. Report such functions as "exhaustively checked".
 *Decide by:* T3.1.
-
-### Q16. Methods with `self` keep their bodies, and so do the helpers they share with targets — §5.1.3
-
-v0.1 targets only functions without `self`, so methods keep their bodies, and a private helper used by both a target
-and a method stays visible. In crates whose logic lives mostly in methods, the blank crate can show the agent much of
-what a target does. The spec accepts this until v0.2 (stateful histories), but it weakens the measurement on such
-crates.
-
-*Proposal:* report, per target, whether a kept body calls a helper the target also calls (a "leaked helper"), and
-flag such targets in the report. Look at how common it is in the benchmark crates before deciding more.
-*Decide by:* T4.3.
 
 ### Q17. Obfuscation changes what derives print and read — §5.1.6
 
@@ -128,6 +99,43 @@ The literals come from all the tests, hidden ones included. That is no leak: the
 inputs, and the inputs are the same for every side.
 *Still open:* the share of generated inputs that reach an `Ok` (or non-trivial) path in the original, reported per
 function, as a second measure of the generator besides the mutants.
+
+### Q2. Binary tightness with N=5 gives very wide intervals — §6
+
+`tightness(f)` counts rebuilds with no divergence, so with N=5 it takes six values, and the 95% Wilson interval of 0/5
+is [0, 0.43].
+*Decision (T4.3), as proposed:* `tightness(f)` stays the headline, with its interval, and each function also gets a
+**divergence rate**: the share of the generated inputs on which a rebuild differs from the original, averaged over
+the rebuilds that count. Functions are ranked by it, then by tightness. The harness counts it (`diverging` in
+`diff.json`, schema version 4). The search for divergences stops after 8 distinct ones or 32 rounds, and a rate over
+the cases it ran would depend on when it stopped, so the cases left now run too, without shrinking, only to be
+counted. The rate is relative to molde's generator, not to the inputs callers pass, and the report says so.
+
+### Q5. The hidden split changes what is measured — §5.1.5, §6
+
+*Decision (T4.3):* every report says how many tests the agents saw and what the hidden ones do; there is no second pass
+with the whole suite visible, which would double the cost. The worry was that a tight suite scores lower because some
+pinning tests were hidden. It mostly does not: a rebuild that differs where a hidden test pins the behavior fails that
+test, so it counts as overfit and leaves `S` (T4.1). Tightness is then about implementations that pass the hidden
+tests too. What the split does change:
+- `overfit_rate` includes honest rebuilds that guessed wrong where the visible tests leave the behavior open. The report
+  gives the evidence per rebuild (hardcoded literals, failed hidden tests), so that the two can be told apart.
+- `S` is smaller, so the interval is wider.
+- A hidden test counts only against the functions it names, so a divergence it pins through another function still
+  lowers that function's tightness.
+
+`hidden_ratio = 0` measures the whole suite, with the literal heuristic as the only overfit check.
+
+### Q16. Methods with `self` keep their bodies, and so do the helpers they share with targets — §5.1.3
+
+*Decision (T4.3):* `extract.json` lists, per target, its `leaked_helpers`: the functions whose bodies the blank crate
+keeps and that the original's body uses, directly or through private helpers that were removed. That covers private
+helpers shared with kept code, and also kept `pub` functions and methods, since a target can be a thin wrapper over a
+method. Uses are found by name, as in the rest of blanking; a function in an impl counts only if its type is named too
+(or the caller is in an impl of the same type), because many types have a `new`. The report flags these targets and
+keeps them in the index. How common they are is a question for the benchmark crates.
+A worse case turned up: a target whose *own* body is kept (a `const fn` that compile-time code calls). Every rebuild
+has the original's code, so its tightness would be 1.0 whatever the tests say. Such targets are left out of the index.
 
 ### Q15. Serde derives behind a feature flag — §5.1.2
 
@@ -734,6 +742,33 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
 - **A gap's input** is the one with the fewest features, then shrunk before unshrunk, then the shortest. Gaps are
   numbered `g00`, `g01`... across the run, per function: surprises first, then ambiguities, then isolated, and the ones
   with more inputs first.
+
+### Choices made in T4.3 where the spec was silent — §5.7, §6
+
+- **`molde report [--run <id>] [--format md|json]`** writes `report.json` (`schema_version` 1) and `report.md` in the
+  run directory and prints the terminal summary, or one of the two documents with `--format`. It runs no code: it reads
+  `run.json`, `extract.json`, `diff.json`, `overfit.json`, `gaps.json` and `calibration.json`. It needs a
+  `molde classify` made after the last `molde diff`, and both commands delete the report they make stale.
+- **`S`** is the rebuilds that pass the visible tests, do not overfit the function, and were compared to the end or
+  found to diverge. A comparison that was cut (too many hangs, a crash of the original) before finding anything is
+  `inconclusive` and leaves `S`: agreeing until then is not the same as agreeing. Dropping only those can lower
+  tightness, never raise it.
+- **Left out of the index**, without a tightness but with their other numbers: functions whose body the agents could
+  read (Q16), nondeterministic ones, those whose generator is too weak (ADR-001: "the report says so instead of claiming
+  tightness"), and those with an empty `S`. The gaps of a nondeterministic function are not listed in `report.md`.
+- **Calibration is not required.** Without it, or with one made with another budget, functions count, and every
+  rendering says that nothing shows the harness would notice a difference. A function with no mutants counts, with a
+  note.
+- **`rebuild_rate`** is one number per run, not per function: an agent rebuilds the whole crate.
+- **The crate's index** weighs each tightness by `body_nodes`: the statements, expressions, patterns and types in the
+  original's body, plus the tokens of macro arguments, which have no syntax tree. Its private helpers are not included,
+  as the spec says "body". It has no interval: functions share the same rebuilds, so they are not independent samples,
+  and treating them as such would make the interval too narrow.
+- **Order.** Functions by divergence rate (Q2); gaps by class, then by number of inputs. `report.md` shows 20 gaps in
+  full, the terminal 10 functions, and `report.json` everything. Proposed tests join the gaps with T5.1.
+- **Numbers read back exactly**: `serde_json` runs with `float_roundtrip`. Without it, a rate written as `0.2` was read
+  as `0.19999999999999998`, and the same could happen to a float in `input_json`.
+- **`--fail-under`** belongs to `molde run` (§10) and comes with it.
 
 ### License — §16
 

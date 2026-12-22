@@ -340,6 +340,19 @@ impl Compared {
         serde_json::from_str::<Value>(&text).unwrap()["functions"][0].clone()
     }
 
+    /// The report's JSON and Markdown, after `molde classify`.
+    fn report(&self) -> (Value, String) {
+        let out = ok(self.dir.path(), &["report"]);
+        assert!(out.contains("report: "), "{out}");
+        let run = run_dir(self.dir.path());
+        let json = fs::read_to_string(run.join("report.json")).unwrap();
+        // `--format` prints the same documents.
+        assert_eq!(ok(self.dir.path(), &["report", "--format", "json"]), json);
+        let text = fs::read_to_string(run.join("report.md")).unwrap();
+        assert_eq!(ok(self.dir.path(), &["report", "--format", "md"]), text);
+        (serde_json::from_str(&json).unwrap(), text)
+    }
+
     /// Every gap as `kind: divergent rebuilds`, sorted.
     fn gaps(&self) -> Vec<String> {
         let mut gaps: Vec<String> = self.classify()["gaps"]
@@ -442,7 +455,7 @@ fn range_diff() {
     // The diff of an older molde has no evaluations.
     let diff_json = run_dir(range.dir.path()).join("diff.json");
     let text = fs::read_to_string(&diff_json).unwrap();
-    let old = text.replace("\"schema_version\": 3", "\"schema_version\": 2");
+    let old = text.replace("\"schema_version\": 4", "\"schema_version\": 3");
     assert_ne!(old, text);
     fs::write(&diff_json, old).unwrap();
     let err = fails(range.dir.path(), &["classify"]);
@@ -453,7 +466,24 @@ fn range_diff() {
 fn tight_diff() {
     let tight = diff("tight", "crate::add");
     assert!(tight.diverging.is_empty());
+    // A report needs the gaps.
+    let err = fails(tight.dir.path(), &["report"]);
+    assert!(err.contains("run `molde classify`"), "{err}");
     assert!(tight.gaps().is_empty());
+
+    // The control: fully specified, so its tightness is 1 (SPEC §11).
+    let (json, text) = tight.report();
+    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["index"]["weighted"], 1.0);
+    let metrics = &json["functions"][0]["metrics"];
+    assert_eq!(metrics["tightness"], 1.0);
+    assert_eq!(metrics["divergence_rate"], 0.0);
+    assert!(metrics["interval"]["low"].as_f64().unwrap() < 0.6);
+    assert!(
+        text.contains("100% of independent implementations"),
+        "{text}"
+    );
+    assert!(text.contains("| Calibration | not run"), "{text}");
 }
 
 #[test]
@@ -462,6 +492,26 @@ fn buggy_diff() {
     let buggy = diff("buggy", "crate::is_leap");
     assert_eq!(buggy.diverging, ["r00", "r01", "r02", "r03", "r04"]);
     assert_eq!(buggy.gaps(), ["surprise: r00 r01 r02 r03 r04"]);
+
+    let (json, text) = buggy.report();
+    let metrics = &json["functions"][0]["metrics"];
+    assert_eq!(metrics["tightness"], 0.0);
+    assert_eq!(metrics["surprises"], 1);
+    // The whole budget is counted, although the search stops at a few divergences. One year in
+    // 400 is wrong, more of the inputs since small and literal years come up often.
+    for rebuild in metrics["rebuilds"].as_array().unwrap() {
+        assert_eq!(rebuild["cases"], 2000, "{rebuild}");
+    }
+    let rate = metrics["divergence_rate"].as_f64().unwrap();
+    assert!(rate > 0.0 && rate < 0.5, "{rate}");
+    assert!(
+        text.contains("### g00: surprise in `crate::is_leap`"),
+        "{text}"
+    );
+
+    // Comparing again discards what was made from the old comparison.
+    ok(buggy.dir.path(), &["diff"]);
+    assert!(!run_dir(buggy.dir.path()).join("report.json").exists());
 }
 
 #[test]
@@ -474,6 +524,14 @@ fn overfit_diff() {
     assert_eq!(entry["overfit"], serde_json::json!(["r04"]));
     assert_eq!(entry["gaps"], serde_json::json!([]));
     assert!(entry["set_aside"]["overfit_only"].as_u64().unwrap() > 0);
+
+    let (json, text) = overfit.report();
+    let metrics = &json["functions"][0]["metrics"];
+    assert_eq!(metrics["tightness"], 1.0);
+    assert_eq!(metrics["rebuilds"].as_array().unwrap().len(), 4);
+    assert_eq!(metrics["overfit_rate"], 0.2);
+    assert_eq!(metrics["overfit"][0]["rebuild"], "r04");
+    assert!(text.contains("r04 does not count, it overfits"), "{text}");
 }
 
 #[test]

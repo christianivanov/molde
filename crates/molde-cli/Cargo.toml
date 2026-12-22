@@ -17,6 +17,7 @@ molde-classify.workspace = true
 molde-core.workspace = true
 molde-diff.workspace = true
 molde-extract.workspace = true
+molde-report.workspace = true
 molde-sandbox.workspace = true
 
 anyhow.workspace = true

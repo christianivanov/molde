@@ -77,6 +77,8 @@ pub struct BlankCrate {
     pub types: Vec<UserType>,
     /// Every function whose body was blanked or kept for a reason, or that was deleted.
     pub changes: Vec<FnChange>,
+    /// By target path: the functions its original body uses whose bodies the agent can read.
+    pub leaked_helpers: BTreeMap<String, Vec<String>>,
     /// Every test, visible or hidden.
     pub tests: Vec<TestCase>,
     /// Doctests that could not be turned into tests (their code does not parse once wrapped).
@@ -414,10 +416,18 @@ pub fn blank_crate(
     write(hidden, Path::new(HIDDEN_MANIFEST), &(json + "\n"))?;
 
     let types = user_types(&source, &targets);
+    let leaked_helpers = targets
+        .iter()
+        .filter_map(|t| {
+            let paths = plan.leaked.get(&(t.file.clone(), t.line, t.column))?;
+            Some((t.path.clone(), paths.clone()))
+        })
+        .collect();
     Ok(BlankCrate {
         targets,
         types,
         changes: plan.changes,
+        leaked_helpers,
         tests,
         unconverted_doctests,
         renames,

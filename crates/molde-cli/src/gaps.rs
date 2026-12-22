@@ -8,8 +8,6 @@ use molde_core::run::{RebuildId, RunLayout};
 use molde_diff::{DIFF_SCHEMA_VERSION, DiffReport, EvaluationRecord};
 use molde_extract::{ExtractReport, Ty};
 
-use crate::harness::shown;
-
 /// The longest input or value shown on the terminal, in characters.
 const MAX_SHOWN: usize = 80;
 
@@ -61,7 +59,7 @@ pub fn gaps(
 }
 
 /// The run's `diff.json`, if `molde diff` ran.
-fn diff_report(layout: &RunLayout) -> anyhow::Result<Option<DiffReport>> {
+pub fn diff_report(layout: &RunLayout) -> anyhow::Result<Option<DiffReport>> {
     let path = layout.diff_json();
     if !path.exists() {
         return Ok(None);
@@ -126,44 +124,28 @@ fn print(function: &FunctionGaps) {
 }
 
 fn describe(gap: &Gap) -> String {
-    let kind = match gap.kind {
-        GapKind::Surprise => "surprise",
-        GapKind::Ambiguity => "ambiguity",
-        GapKind::Isolated => "isolated",
-    };
-    let shape: Vec<&str> = gap.shape.iter().map(|f| feature(*f)).collect();
-    let mut text = format!("{} {kind}", gap.id);
+    let shape: Vec<String> = gap.shape.iter().map(Feature::to_string).collect();
+    let mut text = format!("{} {}", gap.id, gap.kind);
     if !shape.is_empty() {
         text.push_str(&format!(" [{}]", shape.join(", ")));
     }
     text.push_str(&format!(
         " on {}: the original {}",
         cut(&gap.input),
-        cut(&shown(&gap.original))
+        cut(&gap.original.to_string())
     ));
     for behavior in &gap.behaviors {
         let who = behavior.rebuilds.join(", ");
         if behavior.as_original {
             text.push_str(&format!("; {who}: the same"));
         } else {
-            text.push_str(&format!("; {who}: {}", cut(&shown(&behavior.did))));
+            text.push_str(&format!("; {who}: {}", cut(&behavior.did.to_string())));
         }
     }
     if gap.inputs.len() > 1 {
         text.push_str(&format!(" (+{})", plural(gap.inputs.len() - 1, "input")));
     }
     text
-}
-
-fn feature(feature: Feature) -> &'static str {
-    match feature {
-        Feature::Empty => "empty",
-        Feature::Negative => "negative",
-        Feature::NonAscii => "non-ASCII",
-        Feature::Boundary => "boundary value",
-        Feature::Infinite => "infinite",
-        Feature::Nan => "NaN",
-    }
 }
 
 fn plural(n: usize, what: &str) -> String {

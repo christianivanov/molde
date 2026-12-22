@@ -164,6 +164,7 @@ pub fn run_pair(sandbox: &mut Sandbox, args: PairArgs<'_>) -> Result<PairRun, Di
     if let Some(summary) = summary {
         return Ok(PairRun {
             cases: summary.cases,
+            diverging: summary.diverging,
             hung: summary.hung,
             divergences,
             end: summary.end,
@@ -334,6 +335,8 @@ struct Progress<'a> {
     side: Side,
     cases: u32,
     hung: u32,
+    /// Before the call.
+    diverging: u32,
     input: &'a str,
     input_json: &'a str,
     replay: &'a str,
@@ -348,11 +351,12 @@ fn progress(text: &str) -> Option<Progress<'_>> {
         "rebuild" => Side::Rebuild,
         _ => return None,
     };
-    let (cases, hung) = lines.next()?.split_once(' ')?;
+    let mut counts = lines.next()?.split(' ').map(|n| n.parse().ok());
     Some(Progress {
         side,
-        cases: cases.parse().ok()?,
-        hung: hung.parse().ok()?,
+        cases: counts.next()??,
+        hung: counts.next()??,
+        diverging: counts.next()??,
         input: lines.next()?,
         input_json: lines.next()?,
         replay: lines.next()?,
@@ -395,6 +399,17 @@ fn died(out: &ExecOutput, progress_text: &str, mut divergences: Vec<Divergence>)
     };
     PairRun {
         cases: call.as_ref().map_or(0, |c| c.cases),
+        // The call that died counts, when it was the rebuild's.
+        diverging: call.as_ref().map_or(0, |c| {
+            c.diverging
+                + u32::from(matches!(
+                    &end,
+                    End::Crash {
+                        side: Side::Rebuild,
+                        ..
+                    }
+                ))
+        }),
         hung: call.as_ref().map_or(0, |c| c.hung),
         divergences,
         end,
@@ -515,10 +530,10 @@ error: could not compile `mutant` (lib) due to 2 previous errors
         // The rebuild's call killed it: one more divergence, unshrunk.
         let run = died(
             &out,
-            "rebuild\n17 1\n(\"x\",)\n[\"x\"]\n1 120\n{\"value\":\"1\"}",
+            "rebuild\n17 1 2\n(\"x\",)\n[\"x\"]\n1 120\n{\"value\":\"1\"}",
             divergences.clone(),
         );
-        assert_eq!((run.cases, run.hung), (17, 1));
+        assert_eq!((run.cases, run.hung, run.diverging), (17, 1, 3));
         assert_eq!(run.divergences.len(), 2);
         let last = &run.divergences[1];
         assert_eq!(last.input, "(\"x\",)");
@@ -533,8 +548,9 @@ error: could not compile `mutant` (lib) due to 2 previous errors
         ));
 
         // The original's call killed it: the pair ends, with what it had found.
-        let run = died(&out, "orig\n3 0\n(1,)\n[1]\n1\n", divergences.clone());
+        let run = died(&out, "orig\n3 0 1\n(1,)\n[1]\n1\n", divergences.clone());
         assert_eq!(run.divergences, divergences);
+        assert_eq!(run.diverging, 1);
         assert!(matches!(
             run.end,
             End::Crash {
@@ -549,14 +565,14 @@ error: could not compile `mutant` (lib) due to 2 previous errors
         ));
         let late = output(ExecStatus::TimedOut, "", "");
         assert_eq!(
-            died(&late, "orig\n0 0\n()\nnull\n\n", Vec::new()).end,
+            died(&late, "orig\n0 0 0\n()\nnull\n\n", Vec::new()).end,
             End::Aborted {
                 reason: "the pair ran past its time limit".into()
             }
         );
         let printed = output(
             ExecStatus::Exited(0),
-            "noise\n{\"cases\":5,\"hung\":0,\"end\":\"completed\"}\n",
+            "noise\n{\"cases\":5,\"diverging\":0,\"hung\":0,\"end\":\"completed\"}\n",
             "",
         );
         assert_eq!(read_output(&printed).1.unwrap().cases, 5);

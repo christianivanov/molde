@@ -10,8 +10,8 @@ use std::process::Command;
 
 use molde_core::config::Blindness;
 use molde_extract::{
-    BlankCrate, BlankOptions, BlankReason, FnAction, FnFilter, HIDDEN_MANIFEST, HiddenManifest,
-    TestGroup, blank_crate, doctests_as_tests,
+    BlankCrate, BlankOptions, BlankReason, ExtractReport, FnAction, FnFilter, HIDDEN_MANIFEST,
+    HiddenManifest, TestGroup, blank_crate, doctests_as_tests,
 };
 
 const FIXTURES: &[&str] = &["buggy", "dur", "overfit", "range", "slug", "stats", "tight"];
@@ -93,6 +93,51 @@ fn slug_is_blanked_and_its_helper_deleted() {
         [
             ("crate::slugify", FnAction::Blanked(BlankReason::Target)),
             ("crate::fold", FnAction::Deleted),
+        ]
+    );
+}
+
+/// What the agents could read of a target goes to `extract.json`: its own body, when
+/// `todo!()` would not compile there, and the kept functions that it uses.
+#[test]
+fn the_report_says_what_the_agents_could_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("crate");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub const SIZE: u8 = double(2);\n\
+         pub const fn double(x: u8) -> u8 { x * 2 }\n\
+         pub struct Meter(u8);\n\
+         impl Meter { pub fn read(&self) -> u8 { clamp(self.0) } }\n\
+         pub fn level(x: u8) -> u8 { clamp(x) }\n\
+         pub fn plain(x: u8) -> u8 { x }\n\
+         fn clamp(x: u8) -> u8 { x.min(9) }\n",
+    )
+    .unwrap();
+    let out = dir.path().join("blank");
+    let blank = blank_crate(&root, &out, &hidden_dir(&out), &options(Blindness::L0)).unwrap();
+    let report = ExtractReport::new(&blank);
+    let seen: Vec<(&str, bool, &[String])> = report
+        .targets
+        .iter()
+        .map(|t| {
+            assert!(t.body_nodes > 0, "{}", t.path);
+            (t.path.as_str(), report.body_kept(t), &t.leaked_helpers[..])
+        })
+        .collect();
+    let clamp = ["crate::clamp".to_owned()];
+    assert_eq!(
+        seen,
+        [
+            ("crate::double", true, &[][..]),
+            ("crate::level", false, &clamp[..]),
+            ("crate::plain", false, &[][..]),
         ]
     );
 }

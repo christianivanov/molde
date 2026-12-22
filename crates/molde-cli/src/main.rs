@@ -13,6 +13,7 @@ mod extract;
 mod gaps;
 mod harness;
 mod rebuild;
+mod report;
 mod runs;
 
 use std::path::Path;
@@ -83,11 +84,14 @@ enum Command {
         #[arg(long)]
         apply: bool,
     },
-    /// Render the report
+    /// Compute the metrics, write report.json and report.md, and print a summary
     Report {
-        /// Output format
-        #[arg(long, value_enum, default_value_t = ReportFormat::Md)]
-        format: ReportFormat,
+        /// The run to report, such as 2026-12-13T01-50-00Z (default: the latest)
+        #[arg(long)]
+        run: Option<String>,
+        /// Print the report in this format instead of the summary
+        #[arg(long, value_enum)]
+        format: Option<ReportFormat>,
     },
     /// Run the whole pipeline
     Run {
@@ -117,8 +121,8 @@ impl Command {
             | Command::Init { .. }
             | Command::Diff { .. }
             | Command::Calibrate { .. }
-            | Command::Classify { .. } => None,
-            Command::Report { .. } => Some("T4.3"),
+            | Command::Classify { .. }
+            | Command::Report { .. } => None,
             Command::Propose { .. } => Some("T5.1"),
             Command::Run { .. } => Some("T5.3"),
             Command::Probe => Some("T6.1"),
@@ -143,6 +147,7 @@ fn main() -> ExitCode {
         }),
         Command::Diff { run } => diff::diff(&diff::Options { run }),
         Command::Classify { run } => classify::classify(&classify::Options { run }),
+        Command::Report { run, format } => report::report(&report::Options { run, format }),
         Command::Calibrate { run } => match calibrate::calibrate(&calibrate::Options { run }) {
             Ok(true) => Ok(()),
             Ok(false) => return ExitCode::from(EXIT_UNCALIBRATED),

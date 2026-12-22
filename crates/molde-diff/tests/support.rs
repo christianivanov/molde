@@ -108,9 +108,11 @@ fn divergences_shrink_to_minimal_inputs() {
     );
     let end = summary(&line);
     assert_eq!(end["end"], "completed");
-    // Divergences are everywhere: the search stops at its cap of rounds, cases unspent.
-    let cases = end["cases"].as_u64().unwrap();
-    assert!((2..500).contains(&cases), "{cases}");
+    // Divergences are everywhere: the search stops at its cap of rounds, and the cases left
+    // are spent counting. Almost every `i32` is outside -50..100.
+    assert_eq!(end["cases"], 500);
+    let diverging = end["diverging"].as_u64().unwrap();
+    assert!((450..=500).contains(&diverging), "{diverging}");
     let found: Vec<serde_json::Value> = run
         .divergences()
         .iter()
@@ -162,6 +164,7 @@ fn a_hang_is_reported_unshrunk_and_ends_the_search() {
     assert_eq!(end["end"], "completed");
     assert_eq!(end["hung"], 1);
     assert!(end["cases"].as_u64().unwrap() < 400);
+    assert_eq!(end["diverging"], 1);
     let found = run.divergences();
     assert_eq!(found.len(), 1);
     let d: serde_json::Value = serde_json::from_str(&found[0]).unwrap();

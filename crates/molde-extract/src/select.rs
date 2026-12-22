@@ -11,6 +11,7 @@ use crate::eligibility::{Checker, TypeProblem, tokens_to_string};
 use crate::glob::FnFilter;
 use crate::index::{Index, is_pub};
 use crate::signature::{FnSignature, signature};
+use crate::size::nodes;
 use crate::source::CrateSource;
 
 /// A function selected for analysis.
@@ -28,6 +29,8 @@ pub struct Target {
     pub line: usize,
     /// The column of its name, counted from 1.
     pub column: usize,
+    /// The size of its body, in syntax tree nodes: its weight in the crate's index (SPEC §6).
+    pub body_nodes: usize,
     pub eligibility: Eligibility,
     /// The types the harness works with: for an eligible target only, and only if they can be
     /// modeled (see [`FnSignature`]); otherwise why not.
@@ -134,6 +137,7 @@ pub fn select(source: &CrateSource, filter: &FnFilter) -> Vec<Target> {
                         file: module.file.clone(),
                         line: f.sig.ident.span().start().line,
                         column: f.sig.ident.span().start().column + 1,
+                        body_nodes: nodes(&f.block),
                         eligibility,
                         signature,
                     });
@@ -181,6 +185,7 @@ pub fn select(source: &CrateSource, filter: &FnFilter) -> Vec<Target> {
                             file: module.file.clone(),
                             line: f.sig.ident.span().start().line,
                             column: f.sig.ident.span().start().column + 1,
+                            body_nodes: nodes(&f.block),
                             eligibility,
                             signature,
                         });

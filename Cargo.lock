@@ -442,6 +442,7 @@ dependencies = [
  "molde-core",
  "molde-diff",
  "molde-extract",
+ "molde-report",
  "molde-sandbox",
  "serde",
  "serde_json",
@@ -500,6 +501,16 @@ version = "0.1.0-dev"
 [[package]]
 name = "molde-report"
 version = "0.1.0-dev"
+dependencies = [
+ "molde-classify",
+ "molde-core",
+ "molde-diff",
+ "molde-extract",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "time",
+]
 
 [[package]]
 name = "molde-sandbox"

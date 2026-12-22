@@ -344,6 +344,7 @@ fn summarize(report: &CalibrationReport) {
 fn describe_end(run: &CheckRun) -> String {
     let pair = PairRun {
         cases: run.cases,
+        diverging: 0,
         hung: 0,
         divergences: Vec::new(),
         end: run.end.clone(),

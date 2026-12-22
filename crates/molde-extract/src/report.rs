@@ -43,6 +43,13 @@ pub struct TargetEntry {
     pub file: PathBuf,
     pub line: usize,
     pub column: usize,
+    /// The size of its body, in syntax tree nodes. 0 in runs extracted before T4.3.
+    #[serde(default)]
+    pub body_nodes: usize,
+    /// The functions its original body uses whose bodies the blank crate keeps, by path: the
+    /// agent could read that part of the answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leaked_helpers: Vec<String>,
     /// Why the harness cannot exercise it; empty when it can.
     pub skipped: Vec<String>,
     /// Its types, for the harness: present when it is eligible and they could be modeled.
@@ -84,13 +91,41 @@ impl ExtractReport {
     pub fn new(blank: &BlankCrate) -> Self {
         Self {
             schema_version: EXTRACT_SCHEMA_VERSION,
-            targets: blank.targets.iter().map(TargetEntry::from).collect(),
+            targets: blank
+                .targets
+                .iter()
+                .map(|target| TargetEntry {
+                    leaked_helpers: blank
+                        .leaked_helpers
+                        .get(&target.path)
+                        .cloned()
+                        .unwrap_or_default(),
+                    ..TargetEntry::from(target)
+                })
+                .collect(),
             types: blank.types.clone(),
             changes: blank.changes.iter().map(ChangeEntry::from).collect(),
             tests: blank.tests.clone(),
             unconverted_doctests: blank.unconverted_doctests.clone(),
             renames: blank.renames.clone(),
         }
+    }
+}
+
+impl ExtractReport {
+    /// Whether the blank crate keeps the body of `target`, so that the agents could read it:
+    /// `todo!()` does not compile in a `const fn` that compile-time code calls, nor behind an
+    /// `impl Trait`.
+    pub fn body_kept(&self, target: &TargetEntry) -> bool {
+        self.changes.iter().any(|c| {
+            c.path == target.path
+                && c.file == target.file
+                && c.line == target.line
+                && matches!(
+                    c.action,
+                    ChangeAction::KeptImplTrait | ChangeAction::KeptConstEval
+                )
+        })
     }
 }
 
@@ -106,6 +141,8 @@ impl From<&Target> for TargetEntry {
             file: target.file.clone(),
             line: target.line,
             column: target.column,
+            body_nodes: target.body_nodes,
+            leaked_helpers: Vec::new(),
             skipped: match &target.eligibility {
                 Eligibility::Eligible => Vec::new(),
                 Eligibility::Skipped(reasons) => reasons.iter().map(ToString::to_string).collect(),

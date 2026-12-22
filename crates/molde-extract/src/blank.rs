@@ -79,6 +79,9 @@ pub(crate) struct Plan {
     pub changes: Vec<FnChange>,
     /// Names of deleted helpers that no surviving function shares, so imports of them can go.
     pub deleted_names: BTreeSet<String>,
+    /// For each target that uses code whose body the blank crate keeps, the paths of that code
+    /// ([`leaked_helpers`]).
+    pub leaked: BTreeMap<FnKey, Vec<String>>,
     /// Names of the crate's modules, to tell the crate's own paths from other crates'.
     pub module_names: BTreeSet<String>,
 }
@@ -105,7 +108,11 @@ struct FnInfo {
     key: FnKey,
     path: String,
     name: String,
+    /// The type of its inherent impl, if it is in one.
+    owner: Option<String>,
     role: Role,
+    /// Whether it is a private helper, whatever its role ended up being.
+    helper: bool,
     /// The whole item, for helpers that end up kept.
     tokens: TokenStream,
     returns_impl_trait: bool,
@@ -192,6 +199,7 @@ pub(crate) fn plan(source: &CrateSource, targets: &[Target], tests: &[&syn::File
         }
     }
 
+    let leaked = leaked_helpers(&functions, &target_keys);
     let mut actions = BTreeMap::new();
     let mut changes = Vec::new();
     let mut deleted = BTreeSet::new();
@@ -227,12 +235,63 @@ pub(crate) fn plan(source: &CrateSource, targets: &[Target], tests: &[&syn::File
         actions,
         changes,
         deleted_names: deleted.difference(&surviving).cloned().collect(),
+        leaked,
         module_names: source
             .modules()
             .iter()
             .filter_map(|m| m.path.last().cloned())
             .collect(),
     }
+}
+
+/// For each target, the functions of the crate that its original body uses, directly or through
+/// private helpers, and whose bodies the blank crate keeps: the agent can read that part of the
+/// answer (OPEN_QUESTIONS Q16).
+///
+/// By name, like the rest of this module. A function in an impl counts only if its type is
+/// named too, or if the caller is in an impl of the same type: many types have a `new`.
+fn leaked_helpers(
+    functions: &[FnInfo],
+    targets: &BTreeMap<FnKey, String>,
+) -> BTreeMap<FnKey, Vec<String>> {
+    let kept = |f: &FnInfo| {
+        matches!(
+            f.role,
+            Role::Kept | Role::KeptImplTrait | Role::KeptConstEval
+        )
+    };
+    let mut leaked = BTreeMap::new();
+    for (start, target) in functions.iter().enumerate() {
+        if !targets.contains_key(&target.key) || kept(target) {
+            continue;
+        }
+        let mut seen = BTreeSet::from([start]);
+        let mut pending = vec![start];
+        let mut found = BTreeSet::new();
+        while let Some(caller) = pending.pop().map(|i| &functions[i]) {
+            let mut names = BTreeSet::new();
+            idents(caller.tokens.clone(), &mut names);
+            for (i, f) in functions.iter().enumerate() {
+                let in_reach = match &f.owner {
+                    None => true,
+                    Some(ty) => f.owner == caller.owner || names.contains(ty),
+                };
+                if !names.contains(&f.name) || !in_reach || !seen.insert(i) {
+                    continue;
+                }
+                if kept(f) {
+                    found.insert(i);
+                } else if f.helper {
+                    pending.push(i);
+                }
+            }
+        }
+        if !found.is_empty() {
+            let paths = found.iter().map(|&i| functions[i].path.clone()).collect();
+            leaked.insert(target.key.clone(), paths);
+        }
+    }
+    leaked
 }
 
 struct Collector<'t> {
@@ -274,6 +333,7 @@ impl Collector<'_> {
                     file,
                     &f.sig,
                     path,
+                    None,
                     role,
                     item.to_token_stream(),
                     &f.attrs,
@@ -321,6 +381,10 @@ impl Collector<'_> {
                         file,
                         &f.sig,
                         path,
+                        imp.trait_
+                            .is_none()
+                            .then(|| type_name(&imp.self_ty))
+                            .flatten(),
                         role,
                         impl_item.to_token_stream(),
                         &f.attrs,
@@ -341,6 +405,7 @@ impl Collector<'_> {
                                 file,
                                 &f.sig,
                                 path,
+                                None,
                                 Role::Blank(BlankReason::TraitDefault),
                                 trait_item.to_token_stream(),
                                 &f.attrs,
@@ -367,6 +432,7 @@ impl Collector<'_> {
         file: &std::path::Path,
         sig: &Signature,
         path: String,
+        owner: Option<String>,
         role: Role,
         tokens: TokenStream,
         attrs: &[syn::Attribute],
@@ -401,7 +467,9 @@ impl Collector<'_> {
             key: fn_key(file, sig),
             path,
             name: sig.ident.to_string(),
+            owner,
             role,
+            helper: role == Role::Helper,
             tokens,
             returns_impl_trait,
             is_const: sig.constness.is_some(),
@@ -707,6 +775,52 @@ mod tests {
         let plan = plan(&source, &targets, &[]);
         let paths: Vec<&str> = plan.changes.iter().map(|c| c.path.as_str()).collect();
         assert_eq!(paths, ["crate::a"]);
+    }
+
+    #[test]
+    fn helpers_shared_with_kept_code_are_leaks() {
+        let source = CrateSource::from_files([(
+            "src/lib.rs",
+            "
+            pub struct P(u8);
+            impl P {
+                pub fn run(&self) -> u8 { shared() + self.0 }
+                pub fn new() -> P { P(Self::zero()) }
+                fn zero() -> u8 { 0 }
+                pub fn reset(&mut self) { self.0 = Self::zero(); }
+            }
+            pub struct Q;
+            impl Q { pub fn run(&self) {} }
+            pub fn direct() -> u8 { shared() }
+            pub fn indirect() -> u8 { through() }
+            fn through() -> u8 { shared() }
+            fn shared() -> u8 { 1 }
+            pub fn wrapper() -> u8 { P::new().run() }
+            pub fn calls_a_target() -> u8 { direct() }
+            pub fn own() -> u8 { mine() }
+            fn mine() -> u8 { 2 }
+            ",
+        )])
+        .unwrap();
+        let targets = select(&source, &FnFilter::all());
+        let plan = plan(&source, &targets, &[]);
+        let leaked: BTreeMap<&str, Vec<&str>> = targets
+            .iter()
+            .filter_map(|t| {
+                let paths = plan.leaked.get(&(t.file.clone(), t.line, t.column))?;
+                Some((t.path.as_str(), paths.iter().map(String::as_str).collect()))
+            })
+            .collect();
+        assert_eq!(
+            leaked,
+            BTreeMap::from([
+                ("crate::P::new", vec!["crate::P::zero"]),
+                ("crate::direct", vec!["crate::shared"]),
+                ("crate::indirect", vec!["crate::shared"]),
+                // `Q::run` has the same name, but `wrapper` does not name `Q`.
+                ("crate::wrapper", vec!["crate::P::run"]),
+            ])
+        );
     }
 
     #[test]

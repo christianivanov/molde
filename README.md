@@ -10,9 +10,9 @@
 </p>
 
 > **Status: pre-alpha, research prototype.** The design is complete ([SPEC.md](SPEC.md)). The implementation is under
-> way: `molde extract`, `molde rebuild` and `molde diff` work on the project's test fixtures; classification, metrics
-> and reports do not exist yet. No results have been measured: the examples below come from those fixtures, which have
-> planted gaps, and they show what molde is designed to report.
+> way: `molde extract`, `rebuild`, `calibrate`, `diff`, `classify` and `report` work on the project's test fixtures;
+> proposals and the closed loop do not exist yet. No results have been measured: the examples below come from those
+> fixtures, which have planted gaps, and they show what molde is designed to report.
 
 *Molde* is Spanish for *mold*. The tests are the mold, and the code is what gets cast from it.
 
@@ -209,6 +209,7 @@ divergence was found.
 | `rebuild_rate` | Successful rebuilds / attempted rebuilds |
 | `overfit_rate` | Overfit rebuilds / successful rebuilds |
 | `tightness(f)` | $\hat\tau = k / \lvert S \rvert$, with a 95% Wilson score interval |
+| Divergence rate | Share of generated inputs on which a rebuild differs from the original, averaged over $S$; ranks functions |
 | `surprises`, `ambiguities`, `isolated` | Number of gaps of each class |
 | Crate index | Mean of $\hat\tau$ over functions, weighted by function size (AST nodes), plus the unweighted mean |
 | `tightness_after` | $\hat\tau$ after applying the accepted proposals, and the delta |
@@ -312,7 +313,7 @@ The open ones are tracked in [docs/OPEN_QUESTIONS.md](docs/OPEN_QUESTIONS.md).
 | **Irrelevant divergences.** NaN, overflow or inputs no caller ever passes. | Tightness near zero everywhere; noisy reports. | Normalizers (float tolerance, unordered collections, error variants); declared preconditions (planned). |
 | **Memorization.** The model may recall a popular crate instead of rebuilding it from the tests. | Rebuilds copy the original, so tightness is overestimated. | Identifier obfuscation; a memorization probe that flags functions an agent can reproduce from the signature alone. |
 | **Overfitting.** Agents may special-case test inputs. | Spurious divergences. | Hidden tests and a literal-matching heuristic; overfit rebuilds are excluded. |
-| **Hidden split.** Agents see only ~80% of the suite. | Tightness is that of the visible split, so slightly underestimated. | Stated in every report. |
+| **Hidden split.** Agents see only ~80% of the suite. | Rebuilds that fail a hidden test leave $S$, even honest ones: the overfit rate is overestimated, and intervals are wider. | The split and the evidence of each overfit are in every report. |
 | **Nondeterminism in the target.** Hash ordering, time, randomness. | Spurious divergences. | Identity calibration detects it; the affected functions are excluded or normalized. |
 | **Finite budget.** Absence of a divergence is not proof of equivalence. | Tightness is an upper bound under the budget. | The budget is part of every reported number. |
 
