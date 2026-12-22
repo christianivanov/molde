@@ -1,0 +1,24 @@
+{
+  "functions": [
+    {
+      "function": "crate::is_leap",
+      "agreeing": 0,
+      "rebuilds": 5,
+      "overfit": [],
+      "gaps": [
+        {
+          "kind": "surprise",
+          "shape": [],
+          "divergent": [
+            "r00",
+            "r01",
+            "r02",
+            "r03",
+            "r04"
+          ],
+          "why": "every rebuild knows the 400-year rule that the original forgets: a bug"
+        }
+      ]
+    }
+  ]
+}

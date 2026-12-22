@@ -1,0 +1,33 @@
+{
+  "functions": [
+    {
+      "function": "crate::clamp_range",
+      "agreeing": 1,
+      "rebuilds": 5,
+      "overfit": [],
+      "gaps": [
+        {
+          "kind": "ambiguity",
+          "shape": [],
+          "divergent": [
+            "r00",
+            "r01",
+            "r02",
+            "r03"
+          ],
+          "why": "lo > hi: swap, panic or return lo, where the original returns hi"
+        },
+        {
+          "kind": "ambiguity",
+          "shape": [],
+          "divergent": [
+            "r01",
+            "r02",
+            "r03"
+          ],
+          "why": "lo > hi with a value for which swapping gives the original's answer"
+        }
+      ]
+    }
+  ]
+}

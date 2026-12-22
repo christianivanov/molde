@@ -9,7 +9,7 @@ Each fixture looks like this:
 fixtures/<name>/
 ├── Cargo.toml, src/, tests/   # the target crate
 ├── rebuilds/<id>/             # pre-written rebuilds for MockAgent
-└── expected.json              # golden gaps, classifications and accepted proposals (M4)
+└── expected.json              # golden numbers, gaps and classifications
 ```
 
 The seven crates of §11 exist since T1.1, with their original code and tests. Each fixture's own tests pass (CI
@@ -37,4 +37,10 @@ planted gap they differ:
 | `buggy` | five correct leap-year rules; the original misses the 400-year rule |
 | `overfit` | four general FizzBuzz, one that hardcodes the test inputs |
 
-`expected.json` arrives with M4.
+## Golden expectations
+
+`expected.json` says what molde must find in each fixture with every test visible: per function, how many rebuilds
+agree with the original of those that count, which ones overfit it, and its gaps, each with its class, the shape of its
+inputs and the rebuilds that differ. It is written from what is planted (`why`), not copied from molde's output. Every
+gap found must be in it, except in `stats` (`more_gaps`): `NaN`, the infinities and `-0.0` split its rebuilds in more
+ways than the planted ones. The `*_diff` tests in `crates/molde-cli/tests/rebuild.rs` check them.

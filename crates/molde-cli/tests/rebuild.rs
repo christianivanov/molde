@@ -326,6 +326,7 @@ fn diverging_in(run: &Path, function: &str) -> Vec<String> {
 
 /// `molde diff` and `molde classify` after the mock rebuilds.
 struct Compared {
+    fixture: String,
     dir: tempfile::TempDir,
     /// The rebuilds that diverge on the function.
     diverging: Vec<String>,
@@ -353,6 +354,59 @@ impl Compared {
         (serde_json::from_str(&json).unwrap(), text)
     }
 
+    /// Checks the report against the fixture's `expected.json` (SPEC §11): the numbers, and the
+    /// gaps with their classes. Every gap must be expected, unless the file says `more_gaps`.
+    fn as_expected(&self) {
+        self.classify();
+        let (report, _) = self.report();
+        let path = fixture(&self.fixture).join("expected.json");
+        let expected: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let expected = expected["functions"].as_array().unwrap();
+        let functions = report["functions"].as_array().unwrap();
+        assert_eq!(functions.len(), expected.len());
+        for (function, expected) in functions.iter().zip(expected) {
+            let metrics = &function["metrics"];
+            assert_eq!(function["path"], expected["function"]);
+            assert_eq!(function["status"], "counted");
+            assert_eq!(metrics["agreeing"], expected["agreeing"], "{metrics}");
+            let rebuilds = metrics["rebuilds"].as_array().unwrap().len();
+            assert_eq!(rebuilds as u64, expected["rebuilds"].as_u64().unwrap());
+            let overfit: Vec<&Value> = metrics["overfit"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|o| &o["rebuild"])
+                .collect();
+            assert_eq!(serde_json::json!(overfit), expected["overfit"]);
+
+            let mut found: Vec<Value> = function["gaps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|gap| {
+                    serde_json::json!({
+                        "kind": gap["kind"],
+                        "shape": gap["shape"],
+                        "divergent": divergent(gap),
+                    })
+                })
+                .collect();
+            for gap in expected["gaps"].as_array().unwrap() {
+                let at = found.iter().position(|f| {
+                    ["kind", "shape", "divergent"]
+                        .iter()
+                        .all(|key| f[key] == gap[key])
+                });
+                let at = at.unwrap_or_else(|| panic!("no {gap} in {found:#?}"));
+                found.remove(at);
+            }
+            assert!(
+                found.is_empty() || expected["more_gaps"] == true,
+                "not expected: {found:#?}"
+            );
+        }
+    }
+
     /// Every gap as `kind: divergent rebuilds`, sorted.
     fn gaps(&self) -> Vec<String> {
         let mut gaps: Vec<String> = self.classify()["gaps"]
@@ -360,21 +414,30 @@ impl Compared {
             .unwrap()
             .iter()
             .map(|g| {
-                let mut divergent: Vec<&str> = g["behaviors"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|b| b["as_original"] == false)
-                    .flat_map(|b| b["rebuilds"].as_array().unwrap())
-                    .map(|r| r.as_str().unwrap())
-                    .collect();
-                divergent.sort_unstable();
-                format!("{}: {}", g["kind"].as_str().unwrap(), divergent.join(" "))
+                format!(
+                    "{}: {}",
+                    g["kind"].as_str().unwrap(),
+                    divergent(g).join(" ")
+                )
             })
             .collect();
         gaps.sort();
         gaps
     }
+}
+
+/// The rebuilds that do not do what the original does on a gap's input, in order.
+fn divergent(gap: &Value) -> Vec<&str> {
+    let mut divergent: Vec<&str> = gap["behaviors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["as_original"] == false)
+        .flat_map(|b| b["rebuilds"].as_array().unwrap())
+        .map(|r| r.as_str().unwrap())
+        .collect();
+    divergent.sort_unstable();
+    divergent
 }
 
 fn diff(name: &str, function: &str) -> Compared {
@@ -387,7 +450,11 @@ fn diff(name: &str, function: &str) -> Compared {
     assert!(run.join("original/src/lib.rs").is_file());
     assert!(run.join("harness/src/main.rs").is_file());
     let diverging = diverging_in(&run, function);
-    Compared { dir, diverging }
+    Compared {
+        fixture: name.to_owned(),
+        dir,
+        diverging,
+    }
 }
 
 // The planted gaps (fixtures/README.md), found by the harness.
@@ -405,6 +472,7 @@ fn slug_diff() {
     for gap in slug.classify()["gaps"].as_array().unwrap() {
         assert_eq!(gap["shape"], serde_json::json!(["non_ascii"]), "{gap}");
     }
+    slug.as_expected();
 }
 
 #[test]
@@ -426,6 +494,7 @@ fn stats_diff() {
     assert_eq!(behaviors.len(), 3, "{gap}");
     // And the average that panics on NaN.
     assert!(stats.gaps().contains(&"isolated: r04".to_owned()));
+    stats.as_expected();
 }
 
 #[test]
@@ -442,6 +511,7 @@ fn range_diff() {
         let args = &gap["input_json"];
         assert!(args[1].as_i64() > args[2].as_i64(), "{gap}");
     }
+    range.as_expected();
 
     // Two rebuilds return `lo`: with `consensus_k = 2` that is a surprise, without another diff.
     let config = range.dir.path().join("molde.toml");
@@ -484,6 +554,7 @@ fn tight_diff() {
         "{text}"
     );
     assert!(text.contains("| Calibration | not run"), "{text}");
+    tight.as_expected();
 }
 
 #[test]
@@ -509,6 +580,8 @@ fn buggy_diff() {
         "{text}"
     );
 
+    buggy.as_expected();
+
     // Comparing again discards what was made from the old comparison.
     ok(buggy.dir.path(), &["diff"]);
     assert!(!run_dir(buggy.dir.path()).join("report.json").exists());
@@ -532,6 +605,7 @@ fn overfit_diff() {
     assert_eq!(metrics["overfit_rate"], 0.2);
     assert_eq!(metrics["overfit"][0]["rebuild"], "r04");
     assert!(text.contains("r04 does not count, it overfits"), "{text}");
+    overfit.as_expected();
 }
 
 #[test]
@@ -540,6 +614,7 @@ fn dur_diff() {
     let dur = diff("dur", "crate::parse_duration");
     assert_eq!(dur.diverging, ["r01", "r02"]);
     assert_eq!(dur.gaps(), ["ambiguity: r01 r02"]);
+    dur.as_expected();
 }
 
 #[test]

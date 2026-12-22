@@ -1,0 +1,43 @@
+{
+  "functions": [
+    {
+      "function": "crate::slugify",
+      "agreeing": 2,
+      "rebuilds": 5,
+      "overfit": [],
+      "gaps": [
+        {
+          "kind": "ambiguity",
+          "shape": [
+            "non_ascii"
+          ],
+          "divergent": [
+            "r02",
+            "r03"
+          ],
+          "why": "an accented letter is transliterated or kept; for the original it is a separator"
+        },
+        {
+          "kind": "isolated",
+          "shape": [
+            "non_ascii"
+          ],
+          "divergent": [
+            "r01"
+          ],
+          "why": "a non-ASCII character between two words is dropped, so they join"
+        },
+        {
+          "kind": "isolated",
+          "shape": [
+            "non_ascii"
+          ],
+          "divergent": [
+            "r03"
+          ],
+          "why": "a character that only Unicode counts as alphanumeric is kept"
+        }
+      ]
+    }
+  ]
+}

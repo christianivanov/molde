@@ -1,0 +1,21 @@
+{
+  "functions": [
+    {
+      "function": "crate::parse_duration",
+      "agreeing": 3,
+      "rebuilds": 5,
+      "overfit": [],
+      "gaps": [
+        {
+          "kind": "ambiguity",
+          "shape": [],
+          "divergent": [
+            "r01",
+            "r02"
+          ],
+          "why": "an overflow saturates or panics; the original and three rebuilds return an error"
+        }
+      ]
+    }
+  ]
+}

@@ -413,7 +413,7 @@ actual spend. Measuring that cost is hypothesis H5.
 | M1 | Extraction: blank crate, test split, obfuscation | done |
 | M2 | Sandbox and agents (mock, Claude Code, API) | in progress |
 | M3 | Differential harness and calibration | done |
-| M4 | Classification, metrics, reports | in progress |
+| M4 | Classification, metrics, reports | done |
 | M5 | Proposals, kill-check, closed loop | |
 | M6 | Contamination probe | |
 | M7 | Benchmark on real crates and published results | |

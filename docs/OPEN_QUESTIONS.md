@@ -770,6 +770,14 @@ Reasonable defaults, easy to change; listed so they can be reviewed.
   as `0.19999999999999998`, and the same could happen to a float in `input_json`.
 - **`--fail-under`** belongs to `molde run` (§10) and comes with it.
 
+### Choices made in T4.4 where the spec was silent — §11
+
+- **`expected.json`** holds, per function, how many of the rebuilds that count agree with the original, the rebuilds that
+  overfit it, and its gaps by class, shape and divergent rebuilds. Inputs are left out: the smallest one found can change
+  with a proptest release, and which rebuilds differ cannot. Every gap found must be expected, except in `stats`, whose
+  floats split the rebuilds in more ways than the planted ones (`more_gaps`).
+- The expectations hold with every test visible (`hidden_ratio = 0`), so they do not depend on the split.
+
 ### License — §16
 
 `LICENSE` in the repository is Apache-2.0, and the crates declare `license = "Apache-2.0"`. Changing to AGPL-3.0 later

@@ -1,0 +1,32 @@
+{
+  "functions": [
+    {
+      "function": "crate::median",
+      "agreeing": 2,
+      "rebuilds": 5,
+      "overfit": [],
+      "gaps": [
+        {
+          "kind": "ambiguity",
+          "shape": [],
+          "divergent": [
+            "r01",
+            "r03"
+          ],
+          "why": "an even length: the lower or the upper middle, where the original takes their mean"
+        },
+        {
+          "kind": "isolated",
+          "shape": [
+            "nan"
+          ],
+          "divergent": [
+            "r04"
+          ],
+          "why": "it sorts with partial_cmp and panics on NaN"
+        }
+      ],
+      "more_gaps": true
+    }
+  ]
+}

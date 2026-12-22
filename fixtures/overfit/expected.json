@@ -1,0 +1,13 @@
+{
+  "functions": [
+    {
+      "function": "crate::fizz",
+      "agreeing": 4,
+      "rebuilds": 4,
+      "overfit": [
+        "r04"
+      ],
+      "gaps": []
+    }
+  ]
+}
