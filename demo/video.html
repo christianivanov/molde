@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<!-- The demo video on the `buggy` fixture, drawn frame by frame: see render.py. Open it in a browser
+     to watch it, or add ?t=12.5 to see one moment. Code, results and the proposed test are those of
+     a real run of molde; the grid of years is an illustration. -->
+<meta charset="utf-8">
+<title>molde demo</title>
+<style>body{margin:0;background:#05070a;display:grid;place-items:center;height:100vh}canvas{height:100vh;max-width:100vw}</style>
+<canvas id="c" width="1080" height="1080"></canvas>
+<script>
+const W = 1080, H = 1080, FPS = 30, LENGTH = 41;
+const c = document.getElementById("c"), g = c.getContext("2d");
+const MONO = "Menlo, monospace", SANS = "system-ui, sans-serif";
+const C = {bg: "#0a0d13", card: "#131922", line: "#2b3440", text: "#e6edf3", dim: "#8b949e",
+  red: "#ff6b61", green: "#3fd07a", blue: "#79c0ff", purple: "#d2a8ff", orange: "#ffa657", teal: "#2f6f8f"};
+
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const mix = (a, b, k) => a + (b - a) * k;
+const ease = x => { x = clamp(x); return x < .5 ? 4 * x ** 3 : 1 - (-2 * x + 2) ** 3 / 2; };
+const out = x => 1 - (1 - clamp(x)) ** 3;
+const pop = x => { x = clamp(x); return x === 0 ? 0 : 1 + 2.2 * (x - 1) ** 3 + 1.2 * (x - 1) ** 2; };
+const span = (t, from, length) => clamp((t - from) / length);
+const window_ = (t, a, b, fade = .4) => Math.min(span(t, a, fade), 1 - span(t, b - fade, fade));
+const noise = n => { const x = Math.sin(n * 127.1 + 11.7) * 43758.5453; return x - Math.floor(x); };
+
+function text(s, x, y, {size = 40, color = C.text, font = SANS, weight = 400, align = "left", alpha = 1} = {}) {
+  g.save(); g.globalAlpha *= alpha; g.fillStyle = color; g.textAlign = align;
+  g.font = `${weight} ${size}px ${font}`; g.fillText(s, x, y); g.restore();
+}
+function box(x, y, w, h, r, fill, stroke, width = 2) {
+  g.beginPath(); g.roundRect(x, y, w, h, r);
+  if (fill) { g.fillStyle = fill; g.fill(); }
+  if (stroke) { g.strokeStyle = stroke; g.lineWidth = width; g.stroke(); }
+}
+function glow(color, blur, draw) { g.save(); g.shadowColor = color; g.shadowBlur = blur; draw(); g.restore(); }
+
+const TOKENS = /(\/\/.*$)|(#\[\w+\])|\b(pub|fn|if|else|match|return|true|false|let)\b|\b(u32|bool)\b|(\b\d+\b)|(\w+!?)(?=\()|(.)/g;
+function tokens(line) {
+  if (line.startsWith("//") || line.startsWith("~")) return [[line.replace("~", " "), C.dim]];
+  return [...line.matchAll(TOKENS)].map(m => [m[0], m[2] ? C.orange : m[3] ? C.red : m[4] ? C.blue
+    : m[5] ? C.orange : m[6] ? C.purple : C.text]);
+}
+/* `shown` characters of the code; `each` may move or fade a character. */
+function code(lines, x, y, size, {shown = 1e9, each, height = 1.62} = {}) {
+  const cw = size * .602; let n = 0;
+  g.save(); g.font = `${size}px ${MONO}`; g.textAlign = "left";
+  lines.forEach((line, row) => {
+    let col = 0;
+    for (const [word, color] of tokens(line)) for (const ch of word) {
+      if (n++ < shown && ch !== " ") {
+        const px = x + col * cw, py = y + row * size * height;
+        g.fillStyle = color;
+        if (each) each(ch, px, py, row, col, n); else g.fillText(ch, px, py);
+      }
+      col++;
+    }
+  });
+  g.restore(); return n;
+}
+function card(x, y, w, h, name, border = C.line) {
+  g.save(); g.shadowColor = "#000a"; g.shadowBlur = 50; g.shadowOffsetY = 18; box(x, y, w, h, 22, C.card); g.restore();
+  box(x, y, w, h, 22, null, border);
+  ["#ff5f57", "#febc2e", "#28c840"].forEach((color, i) => {
+    g.beginPath(); g.arc(x + 32 + i * 26, y + 32, 7.5, 0, 7); g.fillStyle = color; g.fill();
+  });
+  text(name, x + w / 2, y + 40, {size: 22, color: C.dim, font: MONO, align: "center"});
+}
+function tick(x, y, size, k, color = C.green) {
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); g.scale(pop(k), pop(k));
+  glow(color, 24, () => { g.beginPath(); g.arc(0, 0, size, 0, 7); g.fillStyle = color; g.fill(); });
+  g.strokeStyle = C.bg; g.lineWidth = size * .26; g.lineCap = g.lineJoin = "round"; g.beginPath();
+  if (color === C.red) { const d = size * .36; g.moveTo(-d, -d); g.lineTo(d, d); g.moveTo(d, -d); g.lineTo(-d, d); }
+  else { g.moveTo(-size * .45, 0); g.lineTo(-size * .1, size * .36); g.lineTo(size * .48, -size * .34); }
+  g.stroke(); g.restore();
+}
+function heading(t, from, small, big) {
+  const k = out(span(t, from, .5));
+  text(small, 72, 158, {size: 26, color: C.blue, font: MONO, weight: 700, alpha: k});
+  text(big, 72, 218 + (1 - k) * 24, {size: 52, weight: 700, alpha: k});
+}
+function scene(t, a, b, draw) {
+  if (t < a || t >= b) return;
+  g.save(); g.globalAlpha = b >= LENGTH ? span(t, a, .4) : window_(t, a, b, .35); draw(t - a); g.restore();
+}
+
+const ORIGINAL = ["pub fn is_leap(year: u32) -> bool {",
+  "    year.is_multiple_of(4) && !year.is_multiple_of(100)", "}"];
+const TESTS = ["divisible_by_four", "not_divisible_by_four", "centuries_are_not_leap"];
+const SIG = "pub fn is_leap(year: u32) -> bool {";
+const REBUILDS = [
+  [SIG, "    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)", "}"],
+  [SIG, "    if year.is_multiple_of(400) {", "        true", "    } else if year.is_multiple_of(100) {",
+    "        false", "    } else {", "        year.is_multiple_of(4)", "    }", "}"],
+  [SIG, "    match (year % 4, year % 100, year % 400) {", "        (_, _, 0) => true,", "        (_, 0, _) => false,",
+    "        (0, _, _) => true,", "        _ => false,", "    }", "}"],
+  [SIG, "    if year % 4 != 0 {", "        return false;", "    }", "    if year % 100 != 0 {", "        return true;",
+    "    }", "    year % 400 == 0", "}"],
+  [SIG, "    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0", "}"],
+];
+const PROPOSED = ["// molde: surprise — confirm this is intended behavior,", "~  otherwise it may be a bug.",
+  "// In 5 of 5 independent implementations that pass the", "~  other tests, it returns true.",
+  "#[test]", "fn is_leap_g00() {", "    assert!(!buggy::is_leap(0));", "}"];
+
+function background(t) {
+  g.fillStyle = C.bg; g.fillRect(0, 0, W, H);
+  for (const [color, x, y, r] of [["#1d4ed833", 200 + 140 * Math.sin(t * .23), 180 + 90 * Math.cos(t * .19), 620],
+    ["#a855f726", 900 + 120 * Math.cos(t * .17), 900 + 90 * Math.sin(t * .21), 640]]) {
+    const light = g.createRadialGradient(x, y, 0, x, y, r);
+    light.addColorStop(0, color); light.addColorStop(1, color.slice(0, 7) + "00");
+    g.fillStyle = light; g.fillRect(0, 0, W, H);
+  }
+  g.fillStyle = "#ffffff0b";
+  for (let x = 30; x < W; x += 40) for (let y = 30; y < H; y += 40) g.fillRect(x, y, 2, 2);
+}
+
+function green(t) {                                                     // 0 to 6.4
+  const k = out(span(t, 0, .6));
+  text("Your tests are green.", 72, 200 + (1 - k) * 30, {size: 74, weight: 800, alpha: k});
+  text("A function that says whether a year is a leap year:", 72, 250, {size: 32, color: C.dim, alpha: span(t, .3, .4)});
+  g.save(); g.globalAlpha *= span(t, .4, .4); g.translate(0, 14 + (1 - out(span(t, .4, .7))) * 60);
+  card(72, 270, 936, 236, "src/lib.rs"); code(ORIGINAL, 108, 372, 26, {shown: (t - .7) * 80}); g.restore();
+  TESTS.forEach((name, i) => {
+    const at = 2.3 + i * .35, y = 606 + i * 72;
+    text("test " + name, 150, y + 11, {size: 32, font: MONO, alpha: span(t, at - .2, .25)});
+    tick(100, y, 22, span(t, at, .35));
+  });
+  const q = out(span(t, 3.9, .6));
+  g.save(); g.globalAlpha *= q; g.translate(W / 2, 900); g.scale(mix(.92, 1, q), mix(.92, 1, q));
+  glow(C.orange, 40, () => text("But how much do they decide?", 0, 0,
+    {size: 62, weight: 800, align: "center", color: C.orange})); g.restore();
+}
+function erase(t) {                                                     // 4 s
+  heading(t, 0, "molde extract", "Delete the code. Keep the tests.");
+  card(72, 300, 936, 236, "src/lib.rs", t > 1 && t < 2.1 ? C.red : C.line);
+  code(ORIGINAL, 108, 402, 26, {each(ch, x, y, row, col, n) {
+    const k = row === 1 ? span(t, 1 + col * .012, 1.1) : 0;
+    if (k >= 1) return;
+    g.save(); g.globalAlpha *= 1 - k; g.translate(x + (noise(n) - .3) * 260 * k, y + (noise(n + 99) - .35) * 420 * k * k);
+    g.rotate((noise(n + 7) - .5) * 5 * k); if (k) g.fillStyle = C.red; g.fillText(ch, 0, 0); g.restore();
+  }});
+  if (t > 2) code(["    todo!()"], 108, 402 + 26 * 1.62, 26, {shown: (t - 2) * 22});
+  TESTS.forEach((name, i) => {
+    text("test " + name, 150, 637 + i * 72, {size: 32, font: MONO}); tick(100, 626 + i * 72, 22, 1);
+  });
+  text("This is all a rebuild gets to see.", 72, 890, {size: 38, color: C.dim, alpha: span(t, 2.4, .4)});
+}
+function rebuilds(t) {                                                  // 8.2 s
+  heading(t, 0, "molde rebuild", "Write it again. 5 times.");
+  REBUILDS.forEach((lines, i) => {
+    const at = .4 + i * 1.25; if (t < at) return;
+    const enter = out(span(t, at, .45)), fly = ease(span(t, at + 1.05, .6));
+    const w = 936, h = mix(150 + lines.length * 36, 440, fly), s = mix(mix(.86, 1, enter), .187, fly);
+    const x = mix(72 + (1 - enter) * 500, 72 + i * 190.2, fly), y = mix(330, 812, fly);
+    g.save(); g.globalAlpha *= enter; g.translate(x, y); g.scale(s, s);
+    card(0, 0, w, h, "r0" + i, fly > .9 ? C.green : C.line); code(lines, 40, 104, 24, {height: 1.5}); g.restore();
+    tick(72 + i * 190.2 + 87, 940, 20, span(t, at + 1.65, .3));
+  });
+  text("All 5 pass the same tests.", W / 2, 560, {size: 54, weight: 700, align: "center", alpha: span(t, 7, .4)});
+}
+
+const COLS = 60, ROWS = 40, CELL = 15.6, GX = 72, GY = 262;
+const old = y => y % 4 === 0 && y % 100 !== 0, right = y => old(y) || y % 400 === 0;
+function search(t) {                                                    // 8 s
+  heading(t, 0, "molde diff", "Find where they disagree.");
+  const front = span(t, .6, 3.4) * (ROWS + 8);
+  for (let year = 0; year < COLS * ROWS; year++) {
+    const row = Math.floor(year / COLS), col = year % COLS, k = clamp(front - row - col / COLS * 3);
+    const x = GX + col * CELL, y = GY + row * CELL;
+    g.fillStyle = "#161d27"; g.fillRect(x, y, CELL - 3, CELL - 3);
+    if (!k) continue;
+    const flash = clamp(1 - (front - row - col / COLS * 3) / 5);
+    g.save(); g.globalAlpha *= k; g.fillStyle = right(year) ? C.teal : "#222c39"; g.fillRect(x, y, CELL - 3, CELL - 3);
+    g.globalAlpha *= flash; g.fillStyle = C.blue; g.fillRect(x, y, CELL - 3, CELL - 3); g.restore();
+  }
+  for (let year = 0; year < COLS * ROWS; year += 400) {
+    const row = Math.floor(year / COLS), col = year % COLS;
+    const hit = .6 + (row + col / COLS * 3 + 1) / (ROWS + 8) * 3.4, k = span(t, hit, .4); if (!k) continue;
+    const x = GX + col * CELL + CELL / 2 - 1.5, y = GY + row * CELL + CELL / 2 - 1.5;
+    for (const wait of [0, .25]) {
+      const ring = span(t, hit + wait, .9); if (!ring || ring >= 1) continue;
+      g.save(); g.globalAlpha *= 1 - ring; g.strokeStyle = C.red; g.lineWidth = 4;
+      g.beginPath(); g.arc(x, y, 10 + 90 * out(ring), 0, 7); g.stroke(); g.restore();
+    }
+    const s = 11 * pop(k) * (year === 0 && t > 5 ? 1.25 + .2 * Math.sin(t * 9) : 1);
+    glow(C.red, 30, () => box(x - s, y - s, 2 * s, 2 * s, 5, C.red));
+    g.save(); g.globalAlpha *= k * (year && t > 5 ? mix(1, .45, span(t, 5, .4)) : 1);
+    box(x + 22, y - 19, 96, 38, 10, "#0a0d13ee", C.red); 
+    text(String(year), x + 70, y + 9, {size: 25, font: MONO, weight: 700, align: "center", color: C.red}); g.restore();
+  }
+  text("Each square is a year, from 0 to 2399. Red: your code and the rebuilds differ.", W / 2, 944,
+    {size: 27, align: "center", color: C.dim, alpha: window_(t, .5, 4.8, .3)});
+  const k = out(span(t, 4.8, .5));
+  g.save(); g.globalAlpha *= k; g.translate(0, (1 - k) * 20);
+  text("Smallest one: year 0", 72, 948, {size: 42, weight: 700});
+  text("original", 560, 926, {size: 26, color: C.dim, font: MONO}); text("false", 760, 926, {size: 28, color: C.orange, font: MONO, weight: 700});
+  text("5 rebuilds", 560, 966, {size: 26, color: C.dim, font: MONO}); text("true", 760, 966, {size: 28, color: C.green, font: MONO, weight: 700});
+  g.restore();
+}
+function verdict(t) {                                                   // 5.6 s
+  heading(t, 0, "molde classify", "Who is right?");
+  const ox = 240, oy = 520;
+  REBUILDS.forEach((_, i) => {
+    const k = out(span(t, .3 + i * .1, .5)), y = 330 + i * 95, x = 800;
+    if (i < 4) { g.save(); g.globalAlpha *= .8 * span(t, 1, .4); g.strokeStyle = C.green; g.lineWidth = 5;
+      g.beginPath(); g.moveTo(x, y + 36); g.lineTo(x, y + 59); g.stroke(); g.restore(); }
+    g.save(); g.globalAlpha *= .55 * span(t, .8, .4); g.strokeStyle = C.red; g.lineWidth = 2; g.setLineDash([8, 9]); g.lineDashOffset = -t * 30;
+    g.beginPath(); g.moveTo(ox + 90, oy); g.bezierCurveTo(ox + 260, oy, x - 260, y, x - 120, y); g.stroke(); g.restore();
+    g.save(); g.globalAlpha *= k; g.translate((1 - k) * 80, 0); box(x - 118, y - 35, 236, 70, 18, "#10261b", C.green);
+    text("r0" + i, x - 90, y + 10, {size: 28, font: MONO, color: C.dim}); text("true", x + 12, y + 10, {size: 30, font: MONO, weight: 700, color: C.green}); g.restore();
+  });
+  const shake = t > 1.4 && t < 1.9 ? Math.sin(t * 90) * 7 * (1.9 - t) * 2 : 0;
+  glow(C.orange, 18 + 14 * Math.sin(t * 5), () => box(ox - 130 + shake, oy - 62, 260, 124, 24, "#2a1c0e", C.orange, 3));
+  text("original", ox + shake, oy - 10, {size: 27, font: MONO, color: C.dim, align: "center"});
+  text("false", ox + shake, oy + 36, {size: 38, font: MONO, weight: 700, color: C.orange, align: "center"});
+  const k = span(t, 1.7, .4);
+  if (k) { g.save(); g.translate(W / 2, 868); g.scale(mix(1.8, 1, out(k)), mix(1.8, 1, out(k))); g.globalAlpha *= k;
+    glow(C.red, 45, () => text("SURPRISE", 0, 0, {size: 92, weight: 900, align: "center", color: C.red})); g.restore(); }
+  text("All 5 agree against the code, so it may be a bug.", W / 2, 930, {size: 34, align: "center", alpha: span(t, 2.2, .4)});
+  text("It says the year 2000 was not a leap year. It was.", W / 2, 978, {size: 34, weight: 700, align: "center",
+    color: C.orange, alpha: span(t, 3, .4)});
+}
+function propose(t) {                                                   // 6.2 s
+  heading(t, 0, "molde propose", "Get the missing test.");
+  card(72, 280, 936, 430, "tests/molde_gaps.rs"); code(PROPOSED, 108, 380, 25, {shown: (t - .4) * 130, height: 1.68});
+  text("It passes on your code and must fail on the rebuilds:", 72, 784, {size: 32, color: C.dim, alpha: span(t, 2.6, .3)});
+  ["original", "r00", "r01", "r02", "r03", "r04"].forEach((name, i) => {
+    const at = 2.9 + i * .22 + (i ? .3 : 0), x = 150 + i * 156;
+    text(name, x, 916, {size: 26, font: MONO, align: "center", color: C.dim, alpha: span(t, at - .2, .2)});
+    text(i ? "fails" : "passes", x, 952, {size: 24, align: "center", color: i ? C.red : C.green, alpha: span(t, at, .2)});
+    tick(x, 852, 28, span(t, at, .35), i ? C.red : C.green);
+  });
+}
+function end(t) {
+  const k = out(span(t, 0, .7));
+  g.save(); g.globalAlpha *= k; g.translate(W / 2, 440); g.scale(mix(.85, 1, k), mix(.85, 1, k));
+  glow(C.blue, 60, () => text("molde", 0, 0, {size: 190, weight: 800, align: "center"})); g.restore();
+  text("Tests are the mold. Code is what you cast from it.", W / 2, 530, {size: 38, align: "center", color: C.dim, alpha: span(t, .5, .5)});
+  text("How much do yours decide?", W / 2, 680, {size: 58, weight: 700, align: "center", color: C.orange, alpha: span(t, 1.1, .5)});
+  text("github.com/christianivanov/molde", W / 2, 800, {size: 34, font: MONO, align: "center", color: C.blue, alpha: span(t, 1.6, .5)});
+}
+
+function draw(t) {
+  background(t);
+  scene(t, 0, 6.2, green); scene(t, 6.2, 10.4, erase); scene(t, 10.4, 18.8, rebuilds);
+  scene(t, 18.8, 25.8, search); scene(t, 25.8, 31.4, verdict); scene(t, 31.4, 37, propose); scene(t, 37, LENGTH, end);
+  if (t < 37) text("molde", 72, 92, {size: 30, weight: 800, color: C.dim, alpha: .9});
+  text("Demo: the bug is planted, the 5 rebuilds are hand-written.", W / 2, 1034, {size: 24, align: "center", color: C.dim});
+  g.fillStyle = C.line; g.fillRect(0, H - 6, W, 6); g.fillStyle = C.blue; g.fillRect(0, H - 6, W * t / LENGTH, 6);
+}
+
+async function render(times) {
+  for (const t of times) {
+    draw(t);
+    const png = c.toDataURL("image/png").split(",")[1];                 // toBlob waits for idle time
+    await fetch("/frame?t=" + t, {method: "POST", body: png});
+  }
+  await fetch("/done", {method: "POST"});
+}
+const ask = new URLSearchParams(location.search);
+if (ask.has("render")) {
+  const some = ask.get("render");
+  render(some ? some.split(",").map(Number) : Array.from({length: LENGTH * FPS}, (_, i) => i / FPS));
+} else if (ask.has("t")) draw(Number(ask.get("t")));
+else { const start = performance.now(); (function loop() { draw((performance.now() - start) / 1000 % LENGTH); requestAnimationFrame(loop); })(); }
+</script>

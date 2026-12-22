@@ -28,3 +28,6 @@ rustc-ice-*.txt
 
 # Fixture crates have no dependencies; their lockfiles are noise.
 /fixtures/*/Cargo.lock
+
+# The rendered demo (demo/render.py).
+/demo/*.mp4
