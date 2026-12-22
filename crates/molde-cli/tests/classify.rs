@@ -62,7 +62,7 @@ fn overfit_json(dir: &Path) -> Value {
 fn the_hardcoded_fizzbuzz_overfits() {
     let dir = tempfile::tempdir().unwrap();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/overfit");
-    for rel in ["Cargo.toml", "Cargo.lock", "src/lib.rs"] {
+    for rel in ["Cargo.toml", "src/lib.rs"] {
         write(
             dir.path(),
             rel,
